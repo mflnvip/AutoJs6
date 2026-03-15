@@ -3,14 +3,18 @@ package org.autojs.autojs.runtime.api.augment.timers
 import org.autojs.autojs.AutoJs
 import org.autojs.autojs.annotation.RhinoFunctionBody
 import org.autojs.autojs.annotation.RhinoRuntimeFunctionInterface
-import org.autojs.autojs.extension.FlexibleArray
+import org.autojs.autojs.rhino.ArgumentGuards
+import org.autojs.autojs.rhino.ArgumentGuards.Companion.component1
+import org.autojs.autojs.rhino.ArgumentGuards.Companion.component2
 import org.autojs.autojs.runtime.ScriptRuntime
 import org.autojs.autojs.runtime.api.augment.Augmentable
 import org.autojs.autojs.runtime.exception.ShouldNeverHappenException
+import org.autojs.autojs.util.RhinoUtils.NOT_CONSTRUCTABLE
 import org.autojs.autojs.util.RhinoUtils.UNDEFINED
 import org.autojs.autojs.util.RhinoUtils.coerceFunction
 import org.autojs.autojs.util.RhinoUtils.coerceLongNumber
 import org.autojs.autojs.util.RhinoUtils.coerceNumber
+import org.autojs.autojs.util.RhinoUtils.newBaseFunction
 import org.autojs.autojs6.R
 import org.mozilla.javascript.BaseFunction
 import org.mozilla.javascript.Undefined
@@ -20,6 +24,7 @@ open class Timers(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
     override val selfAssignmentFunctions = listOf(
         ::setIntervalExt.name,
+        ::keepAlive.name,
     )
 
     override val globalAssignmentFunctions = listOf(
@@ -30,13 +35,14 @@ open class Timers(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         ::clearInterval.name,
         ::clearImmediate.name,
         ::loop.name,
+        ::keepAlive.name,
     )
 
-    companion object : FlexibleArray() {
+    companion object : ArgumentGuards() {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun setTimeout(scriptRuntime: ScriptRuntime, args: Array<out Any?>) = ensureArgumentsAtLeast(args, 1) {
+        fun setTimeout(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Double = ensureArgumentsAtLeast(args, 1) {
             val (callbackArg, intervalArg) = it
             val callback = coerceFunction(callbackArg)
             val interval = coerceLongNumber(intervalArg, 1L)
@@ -49,13 +55,13 @@ open class Timers(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun clearTimeout(scriptRuntime: ScriptRuntime, args: Array<out Any?>) = ensureArgumentsOnlyOne(args) {
+        fun clearTimeout(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) {
             scriptRuntime.timers.clearTimeout(coerceNumber(it))
         }
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun setInterval(scriptRuntime: ScriptRuntime, args: Array<out Any?>) = ensureArgumentsAtLeast(args, 1) {
+        fun setInterval(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Double = ensureArgumentsAtLeast(args, 1) {
             val (callbackArg, intervalArg) = it
             val callback = coerceFunction(callbackArg)
             val interval = coerceLongNumber(intervalArg, 1L)
@@ -68,13 +74,13 @@ open class Timers(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun clearInterval(scriptRuntime: ScriptRuntime, args: Array<out Any?>) = ensureArgumentsOnlyOne(args) {
+        fun clearInterval(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) {
             scriptRuntime.timers.clearInterval(coerceNumber(it))
         }
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun setImmediate(scriptRuntime: ScriptRuntime, args: Array<out Any?>) = ensureArgumentsAtLeast(args, 1) {
+        fun setImmediate(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Double = ensureArgumentsAtLeast(args, 1) {
             val (callbackArg) = it
             val callback = coerceFunction(callbackArg)
             when (it.size) {
@@ -85,7 +91,7 @@ open class Timers(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun clearImmediate(scriptRuntime: ScriptRuntime, args: Array<out Any?>) = ensureArgumentsOnlyOne(args) {
+        fun clearImmediate(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) {
             scriptRuntime.timers.clearImmediate(coerceNumber(it))
         }
 
@@ -96,6 +102,20 @@ open class Timers(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
             AutoJs.instance.globalConsole.warn(AutoJs.instance.applicationContext.getString(R.string.error_abandoned_method, "loop"))
             AutoJs.instance.globalConsole.warn("")
             UNDEFINED
+        }
+
+        @JvmStatic
+        @RhinoRuntimeFunctionInterface
+        fun keepAlive(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Double = ensureArgumentsAtMost(args, 1) {
+            val (timeoutRaw) = it
+            when (val timeout = coerceLongNumber(timeoutRaw, 0).coerceAtLeast(0)) {
+                0L -> scriptRuntime.timers.setInterval(newBaseFunction("callback", {
+                    /* Empty body. */
+                }, NOT_CONSTRUCTABLE), 10_000)
+                else -> scriptRuntime.timers.setTimeout(newBaseFunction("callback", {
+                    /* Empty body. */
+                }, NOT_CONSTRUCTABLE), timeout)
+            }
         }
 
         @JvmStatic

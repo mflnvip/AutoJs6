@@ -3,7 +3,7 @@ package org.autojs.autojs.core.record;
 import android.content.Context;
 import android.view.ContextThemeWrapper;
 import com.afollestad.materialdialogs.MaterialDialog;
-import org.autojs.autojs.app.DialogUtils;
+import org.autojs.autojs.util.DialogUtils;
 import org.autojs.autojs.app.GlobalAppContext;
 import org.autojs.autojs.core.pref.Pref;
 import org.autojs.autojs.core.record.inputevent.InputEventRecorder;
@@ -17,7 +17,6 @@ import org.autojs.autojs6.R;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import static org.autojs.autojs.util.RhinoUtils.isBackgroundThread;
 import static org.autojs.autojs.util.RhinoUtils.isMainThread;
 
 /**
@@ -56,10 +55,9 @@ public class GlobalActionRecorder implements Recorder.OnStateChangedListener {
         return new TouchRecorder(mContext) {
             @Override
             protected InputEventRecorder createInputEventRecorder() {
-                if (Pref.rootRecordGeneratesBinary())
-                    return new InputEventToAutoFileRecorder(mContext);
-                else
-                    return new InputEventToRootAutomatorRecorder();
+                return Pref.rootRecordGeneratesBinary()
+                        ? new InputEventToAutoFileRecorder(mContext)
+                        : new InputEventToRootAutomatorRecorder(mContext);
             }
         };
     }
@@ -85,8 +83,9 @@ public class GlobalActionRecorder implements Recorder.OnStateChangedListener {
     }
 
     public int getState() {
-        if (mTouchRecorder == null)
+        if (mTouchRecorder == null) {
             return Recorder.STATE_NOT_START;
+        }
         return mTouchRecorder.getState();
     }
 
@@ -115,10 +114,11 @@ public class GlobalActionRecorder implements Recorder.OnStateChangedListener {
         }
         if (!mDiscard) {
             String code = getCode();
-            if (code != null)
+            if (code != null) {
                 handleRecordedScript(code);
-            else
+            } else {
                 handleRecordedFile(getPath());
+            }
         }
         for (Recorder.OnStateChangedListener listener : mOnStateChangedListeners) {
             listener.onStop();
@@ -153,18 +153,17 @@ public class GlobalActionRecorder implements Recorder.OnStateChangedListener {
     }
 
     private void handleRecordedFile(final String path) {
-        if (isBackgroundThread()) {
+        if (isMainThread()) {
+            new ScriptOperations(mContext, null)
+                    .importFile(path)
+                    .subscribe();
+        } else {
             GlobalAppContext.post(() -> handleRecordedFile(path));
-            return;
         }
-        new ScriptOperations(mContext, null)
-                .importFile(path)
-                .subscribe();
-
     }
 
     private void showRecordHandleDialog(final String script) {
-        DialogUtils.showDialog(new MaterialDialog.Builder(mContext)
+        MaterialDialog.Builder builder = new MaterialDialog.Builder(mContext)
                 .title(R.string.text_record_finished)
                 .content(R.string.content_way_of_output_for_recorded_script)
                 .items(getString(R.string.text_new_file), getString(R.string.text_copy_to_clip))
@@ -179,9 +178,12 @@ public class GlobalActionRecorder implements Recorder.OnStateChangedListener {
                     return false;
                 })
                 .negativeText(R.string.text_cancel)
+                .negativeColorRes(R.color.dialog_button_default)
                 .positiveText(R.string.dialog_button_confirm)
-                .canceledOnTouchOutside(false)
-                .build());
+                .positiveColorRes(R.color.dialog_button_attraction)
+                .canceledOnTouchOutside(false);
+        DialogUtils.choiceWidgetThemeColor(builder);
+        DialogUtils.buildAndShowAdaptive(builder::build);
     }
 
     private String getString(int res) {

@@ -2,29 +2,35 @@ package org.autojs.autojs.ui.edit;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.view.Menu;
 import android.view.MenuItem;
 import androidx.annotation.Nullable;
 import com.afollestad.materialdialogs.MaterialDialog;
-import io.reactivex.Observable;
 import io.reactivex.android.schedulers.AndroidSchedulers;
+import kotlin.Unit;
 import org.autojs.autojs.core.pref.Language;
 import org.autojs.autojs.core.pref.Pref;
 import org.autojs.autojs.model.indices.AndroidClass;
 import org.autojs.autojs.model.indices.ClassSearchingItem;
-import org.autojs.autojs.pio.PFiles;
 import org.autojs.autojs.script.JavaScriptFileSource;
 import org.autojs.autojs.ui.common.NotAskAgainDialog;
 import org.autojs.autojs.ui.edit.editor.CodeEditor;
+import org.autojs.autojs.ui.edit.keyboard.SymbolsSettingsActivity;
+import org.autojs.autojs.ui.main.scripts.EditableFileInfoDialogManager;
 import org.autojs.autojs.ui.project.BuildActivity;
 import org.autojs.autojs.util.ClipboardUtils;
 import org.autojs.autojs.util.ConsoleUtils;
+import org.autojs.autojs.util.DialogUtils;
 import org.autojs.autojs.util.IntentUtils;
+import org.autojs.autojs.util.IntentUtils.ToastExceptionHolder;
 import org.autojs.autojs.util.ViewUtils;
 import org.autojs.autojs6.R;
 
+import java.io.File;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -33,19 +39,58 @@ import static org.autojs.autojs.util.StringUtils.key;
 
 /**
  * Created by Stardust on Sep 28, 2017.
+ * Modified by JetBrains AI Assistant (GPT-5.2) as of Feb 8, 2026.
  */
-@SuppressWarnings("ResultOfMethodCallIgnored")
+@SuppressWarnings({"ResultOfMethodCallIgnored", "unused"})
 @SuppressLint("CheckResult")
 public class EditorMenu {
 
     private final EditorView mEditorView;
     private final Context mContext;
     private final CodeEditor mEditor;
+    private final boolean mReadOnly;
 
     public EditorMenu(EditorView editorView) {
+        this(editorView, false);
+    }
+
+    public EditorMenu(EditorView editorView, boolean readOnly) {
         mEditorView = editorView;
         mContext = editorView.getContext();
         mEditor = editorView.editor;
+        mReadOnly = readOnly;
+    }
+
+    public void prepareOptionsMenu(Menu menu) {
+        if (menu == null) {
+            return;
+        }
+        if (!mReadOnly) {
+            return;
+        }
+        setMenuItemInvisible(menu, R.id.action_find_or_replace);
+        setMenuItemInvisible(menu, R.id.action_copy_line);
+        setMenuItemInvisible(menu, R.id.action_paste);
+        setMenuItemInvisible(menu, R.id.action_delete_line);
+        setMenuItemInvisible(menu, R.id.action_clear);
+        setMenuItemInvisible(menu, R.id.action_comment);
+        setMenuItemInvisible(menu, R.id.action_beautify);
+        setMenuItemInvisible(menu, R.id.action_jump);
+        setMenuItemInvisible(menu, R.id.action_debug);
+        setMenuItemInvisible(menu, R.id.action_build_apk);
+        setMenuItemInvisible(menu, R.id.action_console);
+        setMenuItemInvisible(menu, R.id.action_import_java_class);
+        setMenuItemInvisible(menu, R.id.action_file_details);
+        setMenuItemInvisible(menu, R.id.action_version_history);
+        setMenuItemInvisible(menu, R.id.action_fx_keyboard);
+        setMenuItemInvisible(menu, R.id.action_open_by_other_apps);
+    }
+
+    private void setMenuItemInvisible(Menu menu, int itemId) {
+        MenuItem item = menu.findItem(itemId);
+        if (item != null) {
+            item.setVisible(false);
+        }
     }
 
     public boolean onOptionsItemSelected(MenuItem item) {
@@ -57,9 +102,9 @@ public class EditorMenu {
             return tryDoing(mEditorView::forceStop);
         }
         return onEditOptionsSelected(item)
-                || onJumpOptionsSelected(item)
-                || onMoreOptionsSelected(item)
-                || onDebugOptionsSelected(item);
+               || onJumpOptionsSelected(item)
+               || onMoreOptionsSelected(item)
+               || onDebugOptionsSelected(item);
     }
 
     private boolean onDebugOptionsSelected(MenuItem item) {
@@ -69,11 +114,13 @@ public class EditorMenu {
             return true;
         }
         if (itemId == R.id.action_launch_debugger) {
-            new NotAskAgainDialog.Builder(mEditorView.getContext(), "editor.debug.long_click_hint")
+            var builder = new NotAskAgainDialog.Builder(mEditorView.getContext(), "editor.debug.long_click_hint")
                     .title(R.string.text_prompt)
                     .content(R.string.hint_long_click_run_to_debug)
-                    .positiveText(R.string.text_ok)
-                    .show();
+                    .positiveText(R.string.dialog_button_dismiss)
+                    .positiveColorRes(R.color.dialog_button_default);
+            DialogUtils.widgetThemeColor(builder);
+            builder.show();
             return tryDoing(mEditorView::debug);
         }
         if (itemId == R.id.action_remove_all_breakpoints) {
@@ -134,8 +181,12 @@ public class EditorMenu {
         if (itemId == R.id.action_open_by_other_apps) {
             return tryDoing(mEditorView::openByOtherApps);
         }
-        if (itemId == R.id.action_info) {
-            showInfo();
+        if (itemId == R.id.action_file_details) {
+            showFileDetails();
+            return true;
+        }
+        if (itemId == R.id.action_version_history) {
+            showHistory();
             return true;
         }
         if (itemId == R.id.action_build_apk) {
@@ -143,6 +194,10 @@ public class EditorMenu {
             return true;
         }
         return false;
+    }
+
+    private void showHistory() {
+        mEditorView.showVersionHistoryDialog();
     }
 
     private void importJavaPackageOrClass() {
@@ -169,9 +224,12 @@ public class EditorMenu {
         new MaterialDialog.Builder(mContext)
                 .title(title)
                 .content(desc)
-                .positiveText(R.string.text_copy)
-                .negativeText(R.string.text_en_import)
                 .neutralText(R.string.text_view_docs)
+                .neutralColorRes(R.color.dialog_button_hint)
+                .negativeText(R.string.text_en_import)
+                .negativeColorRes(R.color.dialog_button_hint)
+                .positiveText(R.string.text_copy)
+                .positiveColorRes(R.color.dialog_button_hint)
                 .onPositive((ignored, which) -> {
                     ClipboardUtils.setClip(mContext, desc);
                     ViewUtils.showToast(mContext, R.string.text_already_copied_to_clip);
@@ -192,16 +250,32 @@ public class EditorMenu {
                     var executionInfo = JavaScriptFileSource.parseExecutionMode(mEditor.getText());
                     mEditor.insert(executionInfo.getLineno(), item.getImportText() + ";\n");
                 })
-                .onNeutral((ignored, which) -> IntentUtils.browse(mContext, item.getUrl()))
+                .onNeutral((ignored, which) -> IntentUtils.browse(
+                        mContext,
+                        item.getUrl(),
+                        new ToastExceptionHolder(mContext)
+                ))
                 .onAny((ignored, which) -> dialog.dismiss())
                 .show();
     }
 
     private void startBuildApkActivity() {
-        Uri uri = mEditorView.uri;
-        if (uri != null) {
-            BuildActivity.launch(mContext, uri.getPath());
+        Uri uri = mEditorView.getUri();
+        String path;
+        if (uri == null) {
+            path = null;
+        } else {
+            path = uri.getPath();
         }
+        if (TextUtils.isEmpty(path)) {
+            DialogUtils.buildAndShowAdaptive(new MaterialDialog.Builder(mContext)
+                    .title(R.string.text_prompt)
+                    .content(R.string.error_unable_to_package_application_as_current_file_path_is_unknown)
+                    .positiveText(R.string.dialog_button_dismiss)
+                    .positiveColorRes(R.color.dialog_button_default)::build);
+            return;
+        }
+        BuildActivity.launch(mContext, path);
     }
 
     private void setPinchToZoomStrategy() {
@@ -234,10 +308,14 @@ public class EditorMenu {
                 //     // Hint dialog.
                 // })
                 .negativeText(R.string.dialog_button_cancel)
+                .negativeColorRes(R.color.dialog_button_default)
                 .onNegative((dialog, which) -> dialog.dismiss())
                 .positiveText(R.string.dialog_button_confirm)
+                .positiveColorRes(R.color.dialog_button_attraction)
                 .onPositive((dialog, which) -> dialog.dismiss())
                 .autoDismiss(false);
+
+        DialogUtils.choiceWidgetThemeColor(builder);
 
         // TODO by SuperMonster003 on Oct 17, 2022.
         //  ! Implementation for "scale view".
@@ -249,18 +327,16 @@ public class EditorMenu {
         builder.itemsDisabledIndices(i);
         MaterialDialog built = builder.build();
         assert built.getItems() != null;
-        built.getItems().set(i, built.getItems().get(i) + " (" + builder.getContext().getString(R.string.text_under_development_title).toLowerCase(Language.getPrefLanguage().getLocale()) + ")");
+        built.getItems().set(i, built.getItems().get(i) + " (" + builder.getContext().getString(R.string.text_under_development).toLowerCase(Language.getPrefLanguage().getLocale()) + ")");
         built.show();
     }
 
     private void startSymbolsSettingsActivity() {
-        // TODO by SuperMonster003 on Oct 16, 2022.
-
-        // new SymbolsSettingsActivity.IntentBuilder(mContext)
-        //         .extra(mEditorView.getUri().getPath())
-        //         .start();
-
-        ViewUtils.showToast(mContext, R.string.text_under_development_content);
+        Intent intent = new Intent(mContext, SymbolsSettingsActivity.class);
+        IntentUtils.startSafely(intent, mContext, true, (t -> {
+            ViewUtils.showToast(mContext, t.getMessage(), true);
+            return Unit.INSTANCE;
+        }));
     }
 
     private boolean onEditOptionsSelected(MenuItem item) {
@@ -286,7 +362,7 @@ public class EditorMenu {
             return tryDoing(() -> mEditor.setText(""));
         }
         if (itemId == R.id.action_comment) {
-            return tryDoing(mEditor.commentHelper::handle);
+            return tryDoing(mEditor.commentHelper::toggle);
         }
         if (itemId == R.id.action_beautify) {
             return tryDoing(mEditorView::beautifyCode);
@@ -302,7 +378,7 @@ public class EditorMenu {
 
     private void showJumpDialog(final int lineCount) {
         String hint = "1 - " + lineCount;
-        new MaterialDialog.Builder(mContext)
+        MaterialDialog.Builder builder = new MaterialDialog.Builder(mContext)
                 .title(R.string.text_jump_to_line)
                 .input(hint, "", (dialog, input) -> {
                     if (TextUtils.isEmpty(input)) {
@@ -315,28 +391,31 @@ public class EditorMenu {
                         /* Ignored. */
                     }
                 })
-                .inputType(InputType.TYPE_CLASS_NUMBER)
-                .show();
+                .inputType(InputType.TYPE_CLASS_NUMBER);
+        builder.positiveColorRes(R.color.dialog_button_attraction);
+        builder.negativeText(R.string.dialog_button_cancel);
+        builder.negativeColorRes(R.color.dialog_button_default);
+        DialogUtils.widgetThemeColor(builder);
+        builder.show();
     }
 
-    @SuppressLint("StringFormatMatches")
-    private void showInfo() {
-        Observable
-                .zip(Observable.just(mEditor.getText()), mEditor.getLineCount(), (text, lineCount) -> {
-                    String size = PFiles.getHumanReadableSize(text.length());
-                    return String.format(Language.getPrefLanguage().getLocale(), mContext.getString(R.string.format_editor_info),
-                            text.length(), lineCount, size);
-                })
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(this::showInfo);
-
-    }
-
-    private void showInfo(String info) {
-        new MaterialDialog.Builder(mContext)
-                .title(R.string.text_info)
-                .content(info)
-                .show();
+    private void showFileDetails() {
+        Uri uri = mEditorView.getUri();
+        String path;
+        if (uri != null) {
+            path = uri.getPath();
+        } else {
+            path = null;
+        }
+        if (TextUtils.isEmpty(path)) {
+            DialogUtils.buildAndShowAdaptive(new MaterialDialog.Builder(mContext)
+                    .title(R.string.text_prompt)
+                    .content(R.string.error_unable_to_display_file_details_as_current_file_path_is_unknown)
+                    .positiveText(R.string.dialog_button_dismiss)
+                    .positiveColorRes(R.color.dialog_button_default)::build);
+            return;
+        }
+        EditableFileInfoDialogManager.showEditableFileInfoDialog(mContext, new File(path), mEditor::getText);
     }
 
     protected boolean copyLine() {
@@ -364,9 +443,28 @@ public class EditorMenu {
     private void findOrReplace() {
         mEditor.getSelection()
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(s -> new FindOrReplaceDialogBuilder(mContext, mEditorView)
-                        .setQueryIfNotEmpty(s)
-                        .show());
+                .subscribe(s -> {
+                    // Prefer restoring last search (even after exit search mode).
+                    // zh-CN: 优先恢复 "上一次搜索" (即使已退出搜索模式), 避免 selection (命中内容) 覆盖关键词.
+                    String preferredQuery = mEditorView.getPreferredSearchQueryForDialogOrNull();
+                    boolean preferredRegex = mEditorView.getPreferredSearchUsingRegexForDialog();
+
+                    FindOrReplaceDialogBuilder builder = new FindOrReplaceDialogBuilder(mContext, mEditorView);
+
+                    // Only override regex checkbox when we are restoring an actual previous query.
+                    // Otherwise keep the persisted checkbox state from SharedPreferences (restoreState()).
+                    //
+                    // zh-CN: 仅当我们确实在恢复 "上一次 query" 时才覆盖 regex 勾选状态;
+                    // 否则使用 SharedPreferences 中持久化的勾选状态.
+                    if (preferredQuery != null) {
+                        builder.setUsingRegex(preferredRegex);
+                    }
+
+                    builder.setQueryIfNotEmpty(preferredQuery != null ? preferredQuery : s);
+
+                    builder.positiveColorRes(R.color.dialog_button_attraction);
+                    builder.show();
+                });
     }
 
     private void copyAll() {
@@ -383,5 +481,4 @@ public class EditorMenu {
         }
         return false;
     }
-
 }

@@ -5,10 +5,7 @@
  * @see https://raw.githubusercontent.com/taylorhakes/promise-polyfill/master/dist/polyfill.js
  */
 
-/**
- * @type {PromiseConstructorLike}
- */
-module.exports = (/* @IIFE */ () => {
+( /* @ModuleIIFE */ () => {
     let _ = {
         isArray(x) {
             return Boolean(x && typeof x.length !== 'undefined');
@@ -94,7 +91,7 @@ module.exports = (/* @IIFE */ () => {
         /**
          * @constructor
          */
-        Handler(onFulfilled, onRejected, promise) {
+        Handler: function (onFulfilled, onRejected, promise) {
             this.onFulfilled = typeof onFulfilled === 'function' ? onFulfilled : null;
             this.onRejected = typeof onRejected === 'function' ? onRejected : null;
             this.promise = promise;
@@ -314,5 +311,8 @@ module.exports = (/* @IIFE */ () => {
         },
     });
 
-    return Promise;
+    /**
+     * @type {PromiseConstructorLike}
+     */
+    module.exports = Promise;
 })();

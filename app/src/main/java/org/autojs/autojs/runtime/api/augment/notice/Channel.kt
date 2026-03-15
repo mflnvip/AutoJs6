@@ -1,15 +1,17 @@
 package org.autojs.autojs.runtime.api.augment.notice
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import org.autojs.autojs.annotation.RhinoFunctionBody
 import org.autojs.autojs.annotation.RhinoRuntimeFunctionInterface
-import org.autojs.autojs.extension.AnyExtensions.isJsNullish
-import org.autojs.autojs.extension.AnyExtensions.jsBrief
-import org.autojs.autojs.extension.ArrayExtensions.toNativeArray
-import org.autojs.autojs.extension.ScriptableExtensions.prop
+import org.autojs.autojs.rhino.ArgumentGuards
+import org.autojs.autojs.rhino.extension.AnyExtensions.isJsNullish
+import org.autojs.autojs.rhino.extension.AnyExtensions.jsBrief
+import org.autojs.autojs.rhino.extension.IterableExtensions.toNativeArray
+import org.autojs.autojs.rhino.extension.ScriptableExtensions.prop
 import org.autojs.autojs.runtime.ScriptRuntime
 import org.autojs.autojs.runtime.api.augment.Augmentable
 import org.autojs.autojs.runtime.api.augment.console.Console
@@ -29,7 +31,7 @@ import org.autojs.autojs.runtime.api.augment.notice.Notice as AugmentableNotice
 
 class Channel(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
-    companion object {
+    companion object : ArgumentGuards() {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
@@ -137,6 +139,7 @@ class Channel(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                 }
             }
 
+            @SuppressLint("NewApi")
             if (scriptRuntime.notice.config.enableChannelInvalidModificationWarnings
                 && contains(scriptRuntime, arrayOf(id))
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -180,7 +183,7 @@ class Channel(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                 else -> AugmentableNotice.parseChannelId(scriptRuntime, arg0)
             }
             if (!contains(scriptRuntime, arrayOf(channelId))) {
-                val options = if (arg0 is NativeObject) arg0 else arg1
+                val options = arg0 as? NativeObject ?: arg1
                 create(scriptRuntime, arrayOf(channelId, options))
             }
             UNDEFINED

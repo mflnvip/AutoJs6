@@ -5,12 +5,14 @@ import android.view.ViewGroup
 import org.autojs.autojs.annotation.RhinoRuntimeFunctionInterface
 import org.autojs.autojs.core.floaty.BaseResizableFloatyWindow
 import org.autojs.autojs.core.ui.ViewExtras
-import org.autojs.autojs.extension.AnyExtensions.isJsNullish
-import org.autojs.autojs.extension.AnyExtensions.jsBrief
-import org.autojs.autojs.extension.FlexibleArray
-import org.autojs.autojs.extension.ScriptableExtensions.defineProp
+import org.autojs.autojs.rhino.extension.AnyExtensions.isJsNullish
+import org.autojs.autojs.rhino.extension.AnyExtensions.isJsString
+import org.autojs.autojs.rhino.extension.AnyExtensions.jsBrief
+import org.autojs.autojs.rhino.ArgumentGuards
+import org.autojs.autojs.rhino.extension.ScriptableExtensions.defineProp
 import org.autojs.autojs.rhino.ProxyJavaObject
 import org.autojs.autojs.rhino.ProxyObject.Companion.PROXY_GETTER_KEY
+import org.autojs.autojs.rhino.ProxyObject.Companion.PROXY_OBJECT_KEY
 import org.autojs.autojs.rhino.ProxyObject.Companion.PROXY_SETTER_KEY
 import org.autojs.autojs.runtime.ScriptRuntime
 import org.autojs.autojs.runtime.api.Floaty
@@ -23,6 +25,9 @@ import org.autojs.autojs.util.RhinoUtils.coerceString
 import org.autojs.autojs.util.RhinoUtils.newBaseFunction
 import org.autojs.autojs.util.RhinoUtils.newNativeObject
 import org.autojs.autojs.util.RhinoUtils.undefined
+import org.mozilla.javascript.ScriptableObject.DONTENUM
+import org.mozilla.javascript.ScriptableObject.PERMANENT
+import org.mozilla.javascript.ScriptableObject.READONLY
 import org.mozilla.javascript.Undefined
 import org.mozilla.javascript.xmlimpl.XML
 import android.content.Context as AndroidContext
@@ -40,7 +45,7 @@ class Floaty(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         ::getClip.name,
     )
 
-    companion object : FlexibleArray() {
+    companion object : ArgumentGuards() {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
@@ -81,21 +86,21 @@ class Floaty(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         @JvmStatic
         @RhinoRuntimeFunctionInterface
         fun getClip(scriptRuntime: ScriptRuntime, args: Array<out Any?>): String = ensureArgumentsAtMost(args, 1) { argList ->
-            val (delay) = argList
+            val (maxDelayAfterWindowReady) = argList
             when {
-                delay.isJsNullish() -> scriptRuntime.floaty.getClip()
-                else -> scriptRuntime.floaty.getClip(coerceLongNumber(delay!!, 0L))
+                maxDelayAfterWindowReady.isJsNullish() -> scriptRuntime.floaty.getClip()
+                else -> scriptRuntime.floaty.getClip(coerceLongNumber(maxDelayAfterWindowReady!!, 0L))
             }
         }
 
-        private fun wrap(scriptRuntime: ScriptRuntime, windowFunction: (viewSupplier: BaseResizableFloatyWindow.ViewSupplier) -> JsWindow, xml: Any?): ProxyJavaObject {
-            require(xml is XML) { "Argument xml ${xml.jsBrief()} is invalid for Floaty#wrap" }
+        private fun wrap(scriptRuntime: ScriptRuntime, windowFunction: (supplier: BaseResizableFloatyWindow.ViewSupplier) -> JsWindow, xml: Any?): ProxyJavaObject {
+            require(xml is XML || xml.isJsString()) { "Argument xml ${xml.jsBrief()} is invalid for Floaty#wrap" }
             val storage = mutableMapOf<String, Any?>()
             val layoutInflater = scriptRuntime.ui.layoutInflater
             val window = windowFunction(object : BaseResizableFloatyWindow.ViewSupplier {
                 override fun inflate(context: AndroidContext, parent: ViewGroup?): View {
                     layoutInflater.context = context
-                    return layoutInflater.inflate(toXMLString(xml), parent, true)
+                    return layoutInflater.inflate(toXMLString(xml!!), parent, true)
                 }
             })
             val getter = fun(args: Array<out Any?>): Any? {
@@ -121,13 +126,15 @@ class Floaty(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                 return UNDEFINED
             }
             val proxyObject = newNativeObject().also {
-                it.defineProp(PROXY_GETTER_KEY, newBaseFunction(PROXY_GETTER_KEY, getter, NOT_CONSTRUCTABLE))
-                it.defineProp(PROXY_SETTER_KEY, newBaseFunction(PROXY_GETTER_KEY, setter, NOT_CONSTRUCTABLE))
+                it.defineProp(PROXY_GETTER_KEY, newBaseFunction(PROXY_GETTER_KEY, getter, NOT_CONSTRUCTABLE), READONLY or DONTENUM or PERMANENT)
+                it.defineProp(PROXY_SETTER_KEY, newBaseFunction(PROXY_GETTER_KEY, setter, NOT_CONSTRUCTABLE), READONLY or DONTENUM or PERMANENT)
             }
-            return ProxyJavaObject(scriptRuntime.topLevelScope, window, proxyObject)
+            return ProxyJavaObject(scriptRuntime.topLevelScope, window, window::class.java).also {
+                it.defineProp(PROXY_OBJECT_KEY, proxyObject, READONLY or DONTENUM or PERMANENT)
+            }
         }
 
-        private fun toXMLString(xml: Any) = when (xml) {
+        fun toXMLString(xml: Any): String = when (xml) {
             is XML -> xml.toXMLString()
             else -> xml.toString()
         }

@@ -3,11 +3,12 @@ package org.autojs.autojs.runtime.api.augment.util
 import org.autojs.autojs.annotation.RhinoFunctionBody
 import org.autojs.autojs.annotation.RhinoFunctionObjectBody
 import org.autojs.autojs.annotation.RhinoStandardFunctionInterface
-import org.autojs.autojs.extension.AnyExtensions.isJsNullish
-import org.autojs.autojs.extension.ArrayExtensions.toNativeArray
-import org.autojs.autojs.extension.FlexibleArray.Companion.ensureArgumentsAtMost
-import org.autojs.autojs.extension.FlexibleArray.Companion.ensureArgumentsIsEmpty
+import org.autojs.autojs.rhino.ArgumentGuards
+import org.autojs.autojs.rhino.ArgumentGuards.Companion.component1
+import org.autojs.autojs.rhino.extension.AnyExtensions.isJsNullish
+import org.autojs.autojs.rhino.extension.IterableExtensions.toNativeArray
 import org.autojs.autojs.runtime.api.StringReadable
+import org.autojs.autojs.util.RhinoUtils
 import org.autojs.autojs.util.RhinoUtils.NOT_CONSTRUCTABLE
 import org.autojs.autojs.util.RhinoUtils.newBaseFunction
 import org.mozilla.javascript.Context
@@ -19,14 +20,14 @@ import org.mozilla.javascript.Scriptable
 class MorseCodeNativeObject(val parser: MorseCodeParser) : NativeObject(), StringReadable {
 
     private val mFunctionNames = arrayOf(
+        "toString",
         ::getPattern.name,
         ::getCode.name,
         ::vibrate.name,
-        "toString",
     )
 
     init {
-        super.exportAsJSClass(MAX_PROTOTYPE_ID, this, false)
+        RhinoUtils.initNativeObjectPrototype(this)
         defineFunctionProperties(mFunctionNames, javaClass, PERMANENT)
         defineProperty(StringReadable.KEY, newBaseFunction(StringReadable.KEY, { toStringReadable() }, NOT_CONSTRUCTABLE), READONLY or DONTENUM or PERMANENT)
         defineProperty("pattern", { parser.pattern.toNativeArray() }, null, PERMANENT)
@@ -36,7 +37,7 @@ class MorseCodeNativeObject(val parser: MorseCodeParser) : NativeObject(), Strin
     @RhinoFunctionObjectBody
     override fun toStringReadable() = toStringRhino(this)
 
-    companion object {
+    companion object : ArgumentGuards() {
 
         @JvmStatic
         @RhinoStandardFunctionInterface
@@ -76,7 +77,5 @@ class MorseCodeNativeObject(val parser: MorseCodeParser) : NativeObject(), Strin
             val (delay) = it
             (thisObj as MorseCodeNativeObject).parser.vibrate(if (!delay.isJsNullish()) Context.toNumber(delay) else 0.0)
         }
-
     }
-
 }

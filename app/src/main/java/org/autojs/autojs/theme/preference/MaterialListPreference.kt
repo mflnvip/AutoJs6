@@ -4,10 +4,11 @@ import android.content.Context
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.AttributeSet
-import androidx.core.content.res.TypedArrayUtils
-import androidx.preference.Preference.SummaryProvider
 import com.afollestad.materialdialogs.MaterialDialog
+import org.autojs.autojs.util.DialogUtils.showAdaptive
 import org.autojs.autojs.core.pref.Pref
+import org.autojs.autojs.util.DialogUtils.choiceWidgetThemeColor
+import org.autojs.autojs.util.DialogUtils.widgetThemeColor
 import org.autojs.autojs.ui.common.NotAskAgainDialog
 import org.autojs.autojs6.R
 
@@ -17,10 +18,11 @@ open class MaterialListPreference : MaterialDialogPreference {
     private var mItemValues: Collection<CharSequence> = emptyList()
     private var mItemDisables: Array<Int> = emptyArray()
     private var mItemDefaultKey: CharSequence? = null
-    private val mItemDefaultIndex: Int
+
+    protected val itemDefaultIndex: Int
         get() = getKeyIndex(mItemDefaultKey) ?: 0
 
-    private var itemPrefIndex: Int?
+    protected var itemPrefIndex: Int?
         get() = getKeyIndex(Pref.getStringOrNull(key))
         set(index) {
             index?.let {
@@ -31,14 +33,42 @@ open class MaterialListPreference : MaterialDialogPreference {
     private var mConfirmedPrompt: String? = null
 
     protected val entry: CharSequence?
-        get() = mItemValues.takeIf { it.isNotEmpty() }?.toList()?.get(itemPrefIndex ?: mItemDefaultIndex)
+        get() = mItemValues.takeIf { it.isNotEmpty() }?.toList()?.get(itemPrefIndex ?: itemDefaultIndex)
+
+    protected val defaultEntry: CharSequence?
+        get() {
+            val keyIndex = getKeyIndex(mItemDefaultKey) ?: return null
+            return mItemValues.takeIf { it.isNotEmpty() }?.toList()?.get(keyIndex)
+        }
 
     constructor(context: Context, attrs: AttributeSet?, defStyleAttr: Int, defStyleRes: Int, bundle: Bundle) : super(context, attrs, defStyleAttr, defStyleRes) {
+        init(context, attrs, defStyleAttr, defStyleRes, bundle)
+    }
+
+    constructor(context: Context, attrs: AttributeSet?, defStyleAttr: Int, defStyleRes: Int) : super(context, attrs, defStyleAttr, defStyleRes) {
+        init(context, attrs, defStyleAttr, defStyleRes, Bundle())
+    }
+
+    constructor(context: Context, attrs: AttributeSet?, defStyleAttr: Int) : super(context, attrs, defStyleAttr) {
+        init(context, attrs, defStyleAttr, 0, Bundle())
+    }
+
+    constructor(context: Context, attrs: AttributeSet?) : super(context, attrs) {
+        init(context, attrs, 0, 0, Bundle())
+    }
+
+    private fun init(context: Context, attrs: AttributeSet?, defStyleAttr: Int, defStyleRes: Int, bundle: Bundle) {
         obtainStyledAttrs(context, attrs, R.styleable.MaterialListPreference, defStyleAttr, defStyleRes)
             .let { a ->
                 getAttrString(a, R.styleable.MaterialListPreference_dialogTitle)?.also { dialogTitle = it }
                 getAttrString(a, R.styleable.MaterialListPreference_dialogContent)?.also { dialogContent = it }
+                getAttrColor(a, R.styleable.MaterialListPreference_negativeColor)?.takeIf { it != -1 }?.let {
+                    negativeColor = it
+                }
                 positiveText = getAttrString(a, R.styleable.MaterialListPreference_positiveText) ?: context.getString(R.string.dialog_button_confirm)
+                getAttrColor(a, R.styleable.MaterialListPreference_positiveColor)?.takeIf { it != -1 }?.let {
+                    positiveColor = it
+                }
                 negativeText = getAttrString(a, R.styleable.MaterialListPreference_negativeText) ?: context.getString(R.string.dialog_button_cancel)
                 getAttrTextArray(a, R.styleable.MaterialListPreference_itemKeys)?.also { mItemKeys = it.toList() }
                 getAttrTextArray(a, R.styleable.MaterialListPreference_itemValues)?.also { mItemValues = it.toList() }
@@ -56,17 +86,6 @@ open class MaterialListPreference : MaterialDialogPreference {
         }
     }
 
-    constructor(context: Context, attrs: AttributeSet?, defStyleAttr: Int, defStyleRes: Int) : this(context, attrs, defStyleAttr, defStyleRes, Bundle())
-
-    constructor(context: Context, attrs: AttributeSet?, defStyleAttr: Int) : this(context, attrs, defStyleAttr, 0)
-
-    constructor(context: Context, attrs: AttributeSet?) : this(
-        context, attrs, TypedArrayUtils.getAttr(
-            context, android.R.attr.dialogPreferenceStyle,
-            android.R.attr.dialogPreferenceStyle,
-        )
-    )
-
     constructor(context: Context) : this(context, null)
 
     override fun getBuilder(): MaterialDialog.Builder = super.getBuilder().also { builder ->
@@ -74,8 +93,9 @@ open class MaterialListPreference : MaterialDialogPreference {
             builder.autoDismiss(false)
             builder.onNegative { d, _ -> d.dismiss() }
             builder.items(it)
+            builder.choiceWidgetThemeColor()
             builder.takeIf { mItemDisables.isNotEmpty() }?.itemsDisabledIndices(*mItemDisables)
-            builder.itemsCallbackSingleChoice(itemPrefIndex ?: mItemDefaultIndex) { d, _, which, _ ->
+            builder.itemsCallbackSingleChoice(itemPrefIndex ?: itemDefaultIndex) { d, _, which, _ ->
                 if (itemPrefIndex != which) {
                     itemPrefIndex = which
                     showPrompt() ?: onChangeConfirmed(getDialog())
@@ -84,25 +104,62 @@ open class MaterialListPreference : MaterialDialogPreference {
                 }
                 return@itemsCallbackSingleChoice true
             }
+            val options = mutableListOf<MaterialDialog.OptionMenuItemSpec>()
+            if (defaultEntry != null) {
+                options += MaterialDialog.OptionMenuItemSpec(prefContext.getString(R.string.dialog_button_use_default), ::useDefaultOptionMenuItemSpecOnClickListener)
+            }
+            if (longClickPrompt != null) {
+                options += MaterialDialog.OptionMenuItemSpec(prefContext.getString(R.string.dialog_button_details), ::detailsOptionMenuItemSpecOnClickListener)
+            }
+            builder.options(options)
         }
+    }
+
+    open fun useDefaultOptionMenuItemSpecOnClickListener(dialog: MaterialDialog) {
+        dialog.selectedIndex = itemDefaultIndex
+    }
+
+    open fun detailsOptionMenuItemSpecOnClickListener(dialog: MaterialDialog) {
+        MaterialDialog.Builder(prefContext)
+            .title(dialogTitle ?: prefContext.getString(R.string.text_details))
+            .content(longClickPrompt ?: "")
+            .also { builder ->
+                longClickPromptMore?.let { longClickPromptMore ->
+                    builder.neutralText(R.string.dialog_button_more)
+                    builder.neutralColorRes(R.color.dialog_button_hint)
+                    builder.onNeutral { _, _ ->
+                        MaterialDialog.Builder(prefContext)
+                            .title(R.string.text_details)
+                            .content(longClickPromptMore)
+                            .positiveText(R.string.dialog_button_dismiss)
+                            .positiveColorRes(R.color.dialog_button_default)
+                            .showAdaptive()
+                    }
+                }
+            }
+            .positiveText(R.string.dialog_button_dismiss)
+            .positiveColorRes(R.color.dialog_button_default)
+            .showAdaptive()
     }
 
     private fun getKeyIndex(keyString: CharSequence?): Int? {
         return keyString?.run { mItemKeys.indexOf(this).takeIf { it != -1 } }
     }
 
-    private fun showPrompt() = mConfirmedPrompt?.let { content ->
+    protected fun showPrompt() = mConfirmedPrompt?.let { content ->
         NotAskAgainDialog.Builder(prefContext, "prompt_\$_${key}")
             .title(R.string.text_prompt)
             .content(content)
-            .positiveText(R.string.text_ok)
+            .widgetThemeColor()
+            .positiveText(R.string.dialog_button_confirm)
+            .positiveColorRes(R.color.dialog_button_hint)
             .dismissListener { onChangeConfirmed(getDialog()) }
             .show()
     }
 
     open fun onChangeConfirmed(dialog: MaterialDialog) {
         notifyChanged()
-        getDialog().dismiss()
+        dialog.dismiss()
     }
 
 }

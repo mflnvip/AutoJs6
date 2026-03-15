@@ -5,7 +5,7 @@ import org.autojs.autojs.engine.JavaScriptEngine
 import org.autojs.autojs.engine.ScriptEngine
 import org.autojs.autojs.execution.ExecutionConfig
 import org.autojs.autojs.execution.ScriptExecution
-import org.autojs.autojs.extension.ArrayExtensions.toNativeArray
+import org.autojs.autojs.rhino.extension.IterableExtensions.toNativeArray
 import org.autojs.autojs.runtime.ScriptRuntime
 import org.autojs.autojs.script.AutoFileSource
 import org.autojs.autojs.script.JavaScriptFileSource
@@ -35,12 +35,12 @@ class Engines(private val mScriptRuntime: ScriptRuntime) {
         return execScriptInternal(name, script, config)
     }
 
-    fun execScriptFile(path: String?, config: ExecutionConfig?): ScriptExecution {
-        return AutoJs.instance.scriptEngineService.execute(JavaScriptFileSource(mScriptRuntime.files.path(path)), config)
+    fun execScriptFile(path: String, config: ExecutionConfig?): ScriptExecution {
+        return AutoJs.instance.scriptEngineService.execute(JavaScriptFileSource(mScriptRuntime.files.nonNullPath(path)), config)
     }
 
-    fun execAutoFile(path: String?, config: ExecutionConfig?): ScriptExecution {
-        return AutoJs.instance.scriptEngineService.execute(AutoFileSource(mScriptRuntime.files.path(path)), config)
+    fun execAutoFile(path: String, config: ExecutionConfig?): ScriptExecution {
+        return AutoJs.instance.scriptEngineService.execute(AutoFileSource(mScriptRuntime.files.nonNullPath(path)), config)
     }
 
     fun all(): NativeArray = engines.toNativeArray()

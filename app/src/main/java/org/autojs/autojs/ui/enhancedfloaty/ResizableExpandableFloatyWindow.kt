@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Modified by SuperMonster003 as of Apr 29, 2023.
  * Transformed by SuperMonster003 on Dec 2, 2023.
  */
-class ResizableExpandableFloatyWindow(private var floaty: ResizableExpandableFloaty) : FloatyWindow() {
+open class ResizableExpandableFloatyWindow(private var floaty: ResizableExpandableFloaty) : FloatyWindow() {
 
     private val mViewStack = ViewStack { v -> mViewSwitcher.setSecondView(v) }
 
@@ -47,7 +47,7 @@ class ResizableExpandableFloatyWindow(private var floaty: ResizableExpandableFlo
         val windowView = View.inflate(service, R.layout.ef_expandable_floaty_container, null).apply {
             isFocusableInTouchMode = true
         }
-        mViewSwitcher = windowView.findViewById<ViewSwitcher?>(R.id.container).also { switcher ->
+        mViewSwitcher = windowView.findViewById<ViewSwitcher>(R.id.container).also { switcher ->
             switcher.measureAllChildren = false
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).let { params ->
                 switcher.addView(mCollapsedView, params)

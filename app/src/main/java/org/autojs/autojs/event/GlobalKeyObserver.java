@@ -1,10 +1,13 @@
 package org.autojs.autojs.event;
 
+import android.content.Context;
+import android.os.Handler;
 import android.util.Log;
 import android.view.KeyEvent;
 import org.autojs.autojs.AutoJs;
 import org.autojs.autojs.core.accessibility.AccessibilityService;
 import org.autojs.autojs.core.accessibility.OnKeyListener;
+import org.autojs.autojs.core.inputevent.InputEventObserver;
 import org.autojs.autojs.core.inputevent.ShellKeyObserver;
 import org.autojs.autojs.core.pref.Pref;
 
@@ -24,30 +27,34 @@ public class GlobalKeyObserver implements OnKeyListener, ShellKeyObserver.KeyLis
     private boolean mVolumeDownFromShell, mVolumeDownFromAccessibility;
     private boolean mVolumeUpFromShell, mVolumeUpFromAccessibility;
 
-    private GlobalKeyObserver() {
+    private GlobalKeyObserver(Context applicationContext) {
         mVolumeDownEventDispatcher = new EventDispatcher<>();
         AccessibilityService.Companion.getStickOnKeyObserver().addListener(this);
-        // ShellKeyObserver observer = new ShellKeyObserver();
-        // observer.setKeyListener(this);
-        // InputEventObserver.getGlobal(GlobalAppContext.get()).addListener(observer);
+        ShellKeyObserver observer = new ShellKeyObserver();
+        observer.setKeyListener(this);
+        InputEventObserver io = InputEventObserver.getGlobal(applicationContext);
+        io.addListener(observer);
+        // Starts getevent asynchronously with a delay to avoid blocking the first frame.
+        // zh-CN: 将底层 getevent 的启动改为异步, 并稍作延迟, 避免阻塞首帧.
+        new Handler(applicationContext.getMainLooper()).postDelayed(io::ensureObservedAsync, 240);
     }
 
-    public static void initIfNeeded() {
-        if (Pref.isUseVolumeControlRunningEnabled()) makeSureSingletonInitialized();
+    public static void initIfNeeded(Context applicationContext) {
+        if (isVolumeControlEnabled()) makeSureSingletonInitialized(applicationContext);
     }
 
-    public static void init() {
-        makeSureSingletonInitialized();
+    public static void init(Context applicationContext) {
+        makeSureSingletonInitialized(applicationContext);
     }
 
-    public static GlobalKeyObserver getSingleton() {
-        makeSureSingletonInitialized();
+    public static GlobalKeyObserver getSingleton(Context applicationContext) {
+        makeSureSingletonInitialized(applicationContext);
         return sSingleton;
     }
 
-    private static void makeSureSingletonInitialized() {
+    private static void makeSureSingletonInitialized(Context applicationContext) {
         if (sSingleton == null) {
-            sSingleton = new GlobalKeyObserver();
+            sSingleton = new GlobalKeyObserver(applicationContext);
         }
     }
 
@@ -81,7 +88,7 @@ public class GlobalKeyObserver implements OnKeyListener, ShellKeyObserver.KeyLis
                 mVolumeDownFromShell = false;
                 return;
             }
-            mVolumeUpFromAccessibility = true;
+            mVolumeDownFromAccessibility = true;
             onVolumeDown();
         } else if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
             if (mVolumeUpFromShell) {
@@ -117,4 +124,7 @@ public class GlobalKeyObserver implements OnKeyListener, ShellKeyObserver.KeyLis
         }
     }
 
+    private static boolean isVolumeControlEnabled() {
+        return Pref.isUseVolumeControlRunningEnabled() || Pref.isUseVolumeControlRecordEnabled();
+    }
 }

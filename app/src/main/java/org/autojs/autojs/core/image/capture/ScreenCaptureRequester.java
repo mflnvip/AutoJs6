@@ -75,6 +75,7 @@ public class ScreenCaptureRequester extends SimpleActivityLifecycleCallbacks imp
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+
         // @Hint by kvii (https://github.com/kvii) on Oct 23, 2024.
         //  ! 按照官方文档 (https://developer.android.com/reference/android/media/projection/MediaProjectionManager), 启动媒体投影的示例流程如下:
         //  ! 1. AndroidManifest.xml 声明 mediaProjection 类型前台服务
@@ -84,7 +85,7 @@ public class ScreenCaptureRequester extends SimpleActivityLifecycleCallbacks imp
         //  ! 5. 通过 MediaProjection#createVirtualDisplay 调用启动媒体投影的屏幕捕获会话
         //  ! 总结就是, 要保证: 先授权, 再启动服务, 再录屏的顺序.
         //  !
-        //  ! 原代码在 ScreenCaptureRequesterImpl#requst 中 startService 会有时序问题, 此时用户还没授权完成时, Android 14+ 启动前台服务实测会崩溃.
+        //  ! 原代码在 ScreenCaptureRequesterImpl#requst 中 startService 会有时序问题, 此时用户还没授权完成时, Android 14 启动前台服务实测会崩溃.
         //  ! 改成 bindService 并等待 onServiceConnected 回调.
         //  !
         //  ! en-US (translated by JetBrains AI Assistant on Jul 28, 2024):
@@ -99,29 +100,35 @@ public class ScreenCaptureRequester extends SimpleActivityLifecycleCallbacks imp
         //  ! In summary, ensure the sequence: authorize first, then start the service, and finally start the screen recording.
         //  !
         //  ! The original code in ScreenCaptureRequesterImpl#request's startService may have timing issues,
-        //  ! if the user has not yet completed authorization, starting the foreground service on Android 14+ will crash.
+        //  ! if the user has not yet completed authorization, starting the foreground service on Android 14 will crash.
         //  ! Change it to bindService and wait for the onServiceConnected callback.
-        if (requestCode == REQUEST_CODE_MEDIA_PROJECTION) {
-            Context applicationContext = getApplication().getApplicationContext();
-            applicationContext.startService(new Intent(applicationContext, ScreenCapturerForegroundService.class));
-            var clazz = ScreenCapturerForegroundService.class;
-            if (ForegroundServiceUtils.isRunning(applicationContext, clazz)) {
-                onRequest(resultCode, data);
-            } else {
-                mServiceConnection = new ServiceConnection() {
-                    @Override
-                    public void onServiceConnected(ComponentName name, IBinder service) {
-                        onRequest(resultCode, data);
-                    }
 
-                    @Override
-                    public void onServiceDisconnected(ComponentName name) {
-                        /* Empty body. */
-                    }
-                };
-                applicationContext.bindService(new Intent(applicationContext, clazz), mServiceConnection, Context.BIND_AUTO_CREATE);
-            }
+        if (requestCode != REQUEST_CODE_MEDIA_PROJECTION) {
+            return;
         }
+        if (resultCode != Activity.RESULT_OK) {
+            onRequest(resultCode, data);
+            return;
+        }
+        var clazz = ScreenCapturerForegroundService.class;
+        Context applicationContext = getApplication().getApplicationContext();
+        applicationContext.startService(new Intent(applicationContext, clazz));
+        if (ForegroundServiceUtils.isRunning(applicationContext, clazz)) {
+            onRequest(resultCode, data);
+            return;
+        }
+        mServiceConnection = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder service) {
+                onRequest(resultCode, data);
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {
+                /* Empty body. */
+            }
+        };
+        applicationContext.bindService(new Intent(applicationContext, clazz), mServiceConnection, Context.BIND_AUTO_CREATE);
     }
 
     @Override
@@ -149,14 +156,13 @@ public class ScreenCaptureRequester extends SimpleActivityLifecycleCallbacks imp
             try {
                 StartForResultActivity.start(context, this);
                 scheduleActivityCreateTimeout();
-                return;
             } catch (Exception e) {
                 if (mCallback != null) {
                     mCallback.onRequestError(e);
                     recycle();
                 }
-                return;
             }
+            return;
         }
         throw new IllegalStateException(ScreenCaptureRequester.class.getSimpleName() + "#request can be only call once");
     }

@@ -2,24 +2,41 @@ package org.autojs.autojs.runtime.api.augment.app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import androidx.localbroadcastmanager.content.LocalBroadcastManager
+import androidx.core.net.toUri
+import io.reactivex.schedulers.Schedulers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.autojs.autojs.annotation.RhinoFunctionBody
 import org.autojs.autojs.annotation.RhinoRuntimeFunctionInterface
-import org.autojs.autojs.extension.AnyExtensions.isJsNullish
-import org.autojs.autojs.extension.AnyExtensions.jsBrief
-import org.autojs.autojs.extension.FlexibleArray
-import org.autojs.autojs.extension.ScriptableExtensions.defineProp
-import org.autojs.autojs.extension.ScriptableExtensions.prop
-import org.autojs.autojs.extension.ScriptableObjectExtensions.inquire
+import org.autojs.autojs.rhino.extension.AnyExtensions.isJsNullish
+import org.autojs.autojs.rhino.extension.AnyExtensions.jsBrief
+import org.autojs.autojs.rhino.ArgumentGuards
+import org.autojs.autojs.rhino.ArgumentGuards.Companion.component1
+import org.autojs.autojs.rhino.ArgumentGuards.Companion.component2
+import org.autojs.autojs.rhino.extension.ScriptableExtensions.defineProp
+import org.autojs.autojs.rhino.extension.ScriptableExtensions.deleteProp
+import org.autojs.autojs.rhino.extension.ScriptableExtensions.prop
+import org.autojs.autojs.rhino.extension.ScriptableObjectExtensions.inquire
+import org.autojs.autojs.external.receiver.BaseBroadcastReceiver
+import org.autojs.autojs.ipc.LayoutInspectEventBus
 import org.autojs.autojs.runtime.ScriptRuntime
+import org.autojs.autojs.runtime.api.AbstractShell
 import org.autojs.autojs.runtime.api.AppUtils.Companion.ActivityShortForm
 import org.autojs.autojs.runtime.api.AppUtils.Companion.BroadcastShortForm
 import org.autojs.autojs.runtime.api.WrappedShizuku
 import org.autojs.autojs.runtime.api.augment.Augmentable
+import org.autojs.autojs.runtime.api.augment.app.App.Companion.ShellAction.Companion.toFallbackShellAction
+import org.autojs.autojs.runtime.api.augment.app.App.Companion.ShellAction.Companion.toRootShellAction
+import org.autojs.autojs.runtime.api.augment.app.App.Companion.ShellAction.Companion.toShizukuShellAction
 import org.autojs.autojs.runtime.api.augment.shell.Shell
 import org.autojs.autojs.runtime.exception.ShouldNeverHappenException
 import org.autojs.autojs.runtime.exception.WrappedIllegalArgumentException
+import org.autojs.autojs.timing.TimedTaskManager
+import org.autojs.autojs.util.IntentUtils.startSafely
 import org.autojs.autojs.util.RhinoUtils
 import org.autojs.autojs.util.RhinoUtils.UNDEFINED
 import org.autojs.autojs.util.RhinoUtils.coerceBoolean
@@ -32,7 +49,6 @@ import org.autojs.autojs.util.RootUtils
 import org.autojs.autojs6.BuildConfig
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.NativeObject
-import org.mozilla.javascript.ScriptableObject.PERMANENT
 import org.mozilla.javascript.Undefined
 import java.io.File
 import java.net.URI
@@ -49,13 +65,13 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
     @Suppress("DEPRECATION")
     override val selfAssignmentFunctions = listOf(
         ::intent.name,
-        ::startActivity.name,
-        ::startDualActivity.name,
+        ::startActivity.name to AS_GLOBAL,
+        ::startDualActivity.name to AS_GLOBAL,
         ::intentToShell.name,
-        ::startService.name,
-        ::sendEmail.name,
-        ::sendBroadcast.name,
-        ::sendLocalBroadcastSync.name,
+        ::startService.name to AS_GLOBAL,
+        ::sendEmail.name to AS_GLOBAL,
+        ::sendBroadcast.name to AS_GLOBAL,
+        ::sendLocalBroadcastSync.name to AS_GLOBAL,
         ::parseUri.name,
         ::openUrl.name,
         ::openDualUrl.name,
@@ -69,19 +85,26 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         ::launchDualApp.name to AS_GLOBAL,
         ::getPackageName.name to AS_GLOBAL,
         ::getAppName.name to AS_GLOBAL,
-        ::launchSettings.name to AS_GLOBAL,
-        ::launchDualSettings.name to AS_GLOBAL,
-        ::openAppSetting.name to AS_GLOBAL,
-        ::openDualAppSetting.name to AS_GLOBAL,
-        ::uninstall.name,
-        ::uninstallDual.name,
+
+        ::launchAppDetailsSettings.name to listOf(
+            "launchAppDetailsSettings", "launchSettings", "openAppSetting", "openAppSettings",
+        ) to AS_GLOBAL,
+
+        ::launchDualAppDetailsSettings.name to listOf(
+            "launchDualAppDetailsSettings", "launchDualSettings", "openDualAppSetting", "openDualAppSettings",
+        ) to AS_GLOBAL,
+
+        ::isInstalled.name to AS_GLOBAL,
+        ::isDualInstalled.name to AS_GLOBAL,
+        ::uninstall.name to AS_GLOBAL,
+        ::uninstallDual.name to AS_GLOBAL,
         ::viewFile.name,
         ::editFile.name,
         ::kill.name to AS_GLOBAL,
         ::killDual.name to AS_GLOBAL,
     )
 
-    companion object : FlexibleArray() {
+    companion object : ArgumentGuards() {
 
         private const val PROTOCOL_FILE = "file://"
 
@@ -104,7 +127,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         fun intentRhinoWithRuntime(scriptRuntime: ScriptRuntime, o: Any?): Intent = when (o) {
             is Intent -> o
             is NativeObject -> Intent().configure(scriptRuntime, o)
-            else -> throw IllegalArgumentException("Argument for app.intent must be either an Intent or a JavaScript Object rather than ${o.jsBrief()}")
+            else -> throw IllegalArgumentException("Argument \"o\" ${o.jsBrief()} for app.intent must be either an Intent or a JavaScript Object")
         }
 
         @JvmStatic
@@ -131,13 +154,13 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                     options is NativeObject -> obj.configure(scriptRuntime, options).let { configuredIntent ->
                         when {
                             checkDualProperty(options) -> startDualActivity(scriptRuntime, args)
-                            checkRootProperty(options) && RootUtils.isRootAvailable() -> {
-                                val tmpIntent = configuredIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                Shell.execCommand(scriptRuntime, arrayOf("am start ${intentToShellRhino(tmpIntent)}", /* withRoot = */ true)).throwIfError()
-                            }
-                            checkShizukuProperty(options) && WrappedShizuku.isOperational() -> {
+                            checkShizukuProperty(options) -> {
                                 val tmpIntent = configuredIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 WrappedShizuku.execCommand("am start ${intentToShellRhino(tmpIntent)}").throwIfError()
+                            }
+                            checkRootProperty(options) -> {
+                                val tmpIntent = configuredIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                Shell.execCommand(scriptRuntime, arrayOf<Any>("am start ${intentToShellRhino(tmpIntent)}", /* withRoot = */ true)).throwIfError()
                             }
                             else -> startActivityWithGlobalContext(configuredIntent)
                         }
@@ -156,14 +179,14 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                     }
                     when {
                         checkDualProperty(opt) -> startDualActivity(scriptRuntime, args)
-                        checkRootProperty(opt) && RootUtils.isRootAvailable() -> {
-                            val tmpIntent = intentRhinoWithRuntime(scriptRuntime, opt).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            Shell.execCommand(scriptRuntime, arrayOf("am start ${intentToShellRhino(tmpIntent)}", /* withRoot = */ true)).throwIfError()
-                        }
-                        checkShizukuProperty(opt) && WrappedShizuku.isOperational() -> {
+                        checkShizukuProperty(opt) -> {
                             val tmpIntent = intentRhinoWithRuntime(scriptRuntime, opt).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                             val intentCommand = intentToShellRhino(tmpIntent)
                             WrappedShizuku.execCommand("am start $intentCommand").throwIfError()
+                        }
+                        checkRootProperty(opt) -> {
+                            val tmpIntent = intentRhinoWithRuntime(scriptRuntime, opt).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                            Shell.execCommand(scriptRuntime, arrayOf<Any>("am start ${intentToShellRhino(tmpIntent)}", /* withRoot = */ true)).throwIfError()
                         }
                         else -> startActivityWithGlobalContext(scriptRuntime, opt)
                     }
@@ -376,7 +399,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
             when {
                 o is NativeObject && checkRootProperty(o) -> {
                     @Suppress("SpellCheckingInspection")
-                    Shell.execCommand(scriptRuntime, arrayOf(/* cmd = */ "am startservice ${intentToShellRhino(o)}", /* withRoot = */ true))
+                    Shell.execCommand(scriptRuntime, arrayOf<Any>(/* cmd = */ "am startservice ${intentToShellRhino(o)}", /* withRoot = */ true))
                 }
                 else -> globalContext.startService(intentRhinoWithRuntime(scriptRuntime, o))
             }
@@ -421,21 +444,20 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         fun sendBroadcast(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Undefined = ensureArgumentsOnlyOne(args) { o ->
             when (o) {
                 is String -> {
-                    runCatching {
-                        sendLocalBroadcastSyncInternal(intentRhinoWithRuntime(scriptRuntime, newNativeObject().also {
-                            val value = BroadcastShortForm.valueOf(o.uppercase()).className
-                            it.defineProp("action", value, PERMANENT)
-                        }))
-                    }.getOrElse {
-                        when (it) {
-                            is WrappedIllegalArgumentException -> throw WrappedIllegalArgumentException("Broadcast short form $o cannot be found")
-                            else -> throw it
+                    CoroutineScope(Dispatchers.Main).launch {
+                        when (BroadcastShortForm.valueOf(o.uppercase())) {
+                            BroadcastShortForm.INSPECT_LAYOUT_BOUNDS -> LayoutInspectEventBus.showLayoutBounds()
+                            BroadcastShortForm.LAYOUT_BOUNDS -> LayoutInspectEventBus.showLayoutBounds()
+                            BroadcastShortForm.BOUNDS -> LayoutInspectEventBus.showLayoutBounds()
+                            BroadcastShortForm.INSPECT_LAYOUT_HIERARCHY -> LayoutInspectEventBus.showLayoutHierarchy()
+                            BroadcastShortForm.LAYOUT_HIERARCHY -> LayoutInspectEventBus.showLayoutHierarchy()
+                            BroadcastShortForm.HIERARCHY -> LayoutInspectEventBus.showLayoutHierarchy()
                         }
                     }
                 }
                 else -> when {
                     o is NativeObject && checkRootProperty(o) -> {
-                        Shell.execCommand(scriptRuntime, arrayOf("am broadcast ${intentToShellRhino(o)}", /* withRoot = */ true))
+                        Shell.execCommand(scriptRuntime, arrayOf<Any>("am broadcast ${intentToShellRhino(o)}", /* withRoot = */ true))
                     }
                     else -> globalContext.sendBroadcast(intentRhinoWithRuntime(scriptRuntime, o))
                 }
@@ -451,13 +473,41 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         fun sendLocalBroadcastSyncRhino(intent: Any?) = undefined {
-            require(intent is Intent?) { "Argument intent ${intent.jsBrief()} for app.sendLocalBroadcastSync must be a Intent" }
+            require(intent is Intent?) { "Argument \"intent\" ${intent.jsBrief()} for app.sendLocalBroadcastSync must be a Intent" }
             sendLocalBroadcastSyncInternal(intent)
         }
 
         @JvmStatic
         fun sendLocalBroadcastSyncInternal(intent: Intent?) {
-            intent?.let { LocalBroadcastManager.getInstance(globalContext).sendBroadcastSync(it) }
+
+            // @Archived by SuperMonster003 on Sep 27, 2025.
+            //  ! LocalBroadcastManager is deprecated.
+            //  ! zh-CN: LocalBroadcastManager 已被弃用.
+            //  # intent?.let { LocalBroadcastManager.getInstance(globalContext).sendBroadcastSync(it) }
+
+            intent?.action?.let { action ->
+                try {
+                    // Get tasks synchronously in background thread, then execute in main thread.
+                    // zh-CN: 在后台线程同步获取任务, 再回到主线程执行.
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    Schedulers.io().scheduleDirect {
+                        try {
+                            val task = TimedTaskManager.getIntentTaskOfAction(action)
+                                .firstOrError()
+                                .blockingGet()
+                            task?.let {
+                                mainHandler.post {
+                                    BaseBroadcastReceiver.runTask(globalContext, intent, it)
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            e.printStackTrace()
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
         }
 
         @JvmStatic
@@ -471,7 +521,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         fun parseUriRhinoWithRuntime(scriptRuntime: ScriptRuntime, uri: Any?): Uri? = when (uri) {
             is String -> when {
                 uri.startsWith(PROTOCOL_FILE) -> getUriForFileRhinoWithRuntime(scriptRuntime, uri)
-                else -> Uri.parse(uri)
+                else -> uri.toUri()
             }
             is Uri -> parseUriRhinoWithRuntime(scriptRuntime, uri.host)
             else -> null
@@ -501,16 +551,15 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         fun openUrlInternal(url: String) {
             val prefix = "http://".takeUnless { url.contains("://") } ?: ""
             Intent(Intent.ACTION_VIEW)
-                .setData(Uri.parse(prefix + url))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .let { globalContext.startActivity(it) }
+                .setData((prefix + url).toUri())
+                .startSafely(globalContext)
         }
 
         @Suppress("HttpUrlsUsage")
         private fun openDualUrlInternal(scriptRuntime: ScriptRuntime, url: String) {
             val prefix = "http://".takeUnless { url.contains("://") } ?: ""
             Intent(Intent.ACTION_VIEW)
-                .setData(Uri.parse(prefix + url))
+                .setData((prefix + url).toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .let { startActivityForDualUser(scriptRuntime, it) }
         }
@@ -523,16 +572,15 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         @RhinoFunctionBody
-        fun getUriForFileRhinoWithRuntime(scriptRuntime: ScriptRuntime, uri: String): Uri? = Uri.fromFile(
-            File(
-                scriptRuntime.files.path(
-                    when {
-                        uri.startsWith(PROTOCOL_FILE) -> uri.substring(PROTOCOL_FILE.length)
-                        else -> uri
-                    }
-                )
-            )
-        )
+        fun getUriForFileRhinoWithRuntime(scriptRuntime: ScriptRuntime, uri: String): Uri? {
+            val path = scriptRuntime.files.path(
+                when {
+                    uri.startsWith(PROTOCOL_FILE) -> uri.substring(PROTOCOL_FILE.length)
+                    else -> uri
+                }
+            ) ?: return null
+            return Uri.fromFile(File(path))
+        }
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
@@ -628,7 +676,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun launchSettings(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) { o ->
+        fun launchAppDetailsSettings(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) { o ->
             when {
                 o.isJsNullish() -> false
                 o is PresetApp -> scriptRuntime.app.launchSettings(o.packageName)
@@ -640,7 +688,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         @JvmStatic
         @RhinoRuntimeFunctionInterface
-        fun launchDualSettings(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) { o ->
+        fun launchDualAppDetailsSettings(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) { o ->
             runCatching {
                 when {
                     o.isJsNullish() -> false
@@ -650,20 +698,6 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                     } ?: launchDualSettingsInternal(scriptRuntime, Context.toString(o))
                 }
             }.isSuccess
-        }
-
-        @JvmStatic
-        @RhinoRuntimeFunctionInterface
-        @Deprecated("Function app.openAppSetting(app) is deprecated", ReplaceWith("app.launchSettings(app)"))
-        fun openAppSetting(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean {
-            return launchSettings(scriptRuntime, args)
-        }
-
-        @JvmStatic
-        @RhinoRuntimeFunctionInterface
-        @Deprecated("Function app.openDualAppSetting(app) is deprecated", ReplaceWith("app.launchDualSettings(app)"))
-        fun openDualAppSetting(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean {
-            return launchDualSettings(scriptRuntime, args)
         }
 
         @JvmStatic
@@ -702,7 +736,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                 path.isJsNullish() -> false
                 path !is String -> throw RuntimeException("Cannot view $path as it isn't a string")
                 else -> {
-                    val nicePath = scriptRuntime.files.path(path)
+                    val nicePath = scriptRuntime.files.nonNullPath(path)
                     if (!scriptRuntime.files.exists(nicePath)) {
                         throw Error("Cannot view $path as it doesn't exist")
                     }
@@ -724,7 +758,7 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                 path.isJsNullish() -> false
                 path !is String -> throw RuntimeException("Cannot edit $path as it isn't a string")
                 else -> {
-                    val nicePath = scriptRuntime.files.path(path)
+                    val nicePath = scriptRuntime.files.nonNullPath(path)
                     if (!scriptRuntime.files.exists(nicePath)) {
                         throw Error("Cannot edit $path as it doesn't exist")
                     }
@@ -740,12 +774,13 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         @RhinoRuntimeFunctionInterface
         fun kill(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsLength(args, 1) { argList ->
             val packageName = getPackageName(scriptRuntime, argList) ?: return@ensureArgumentsLength false
-            val command = "am force-stop $packageName"
-            when {
-                RootUtils.isRootAvailable() -> Shell.execCommand(scriptRuntime, arrayOf(command, /* withRoot = */ true))
-                WrappedShizuku.isOperational() -> WrappedShizuku.execCommand(command)
-                else -> Shell.execCommand(scriptRuntime, arrayOf(command, /* withRoot = */ false))
-            }.code == 0
+            with("am force-stop $packageName") {
+                listOf(
+                    toShizukuShellAction(),
+                    toRootShellAction(scriptRuntime),
+                    toFallbackShellAction(scriptRuntime),
+                ).first { it.condition() }.execute().code == 0
+            }
         }
 
         // @Hint by SuperMonster003 on Oct 30, 2024.
@@ -757,7 +792,30 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         fun killDual(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsLength(args, 1) { argList ->
             val packageName = getPackageName(scriptRuntime, argList) ?: return@ensureArgumentsLength false
             val command = "am force-stop $packageName"
-            runCatching { execCommandForDualUser(scriptRuntime, command, RootUtils.isRootAvailable(), WrappedShizuku.isOperational()) }.isSuccess
+            runCatching { execCommandForDualUser(scriptRuntime, command) }.isSuccess
+        }
+
+        @JvmStatic
+        @RhinoRuntimeFunctionInterface
+        fun isInstalled(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) { o ->
+            val packageName = getPackageName(scriptRuntime, arrayOf(o)) ?: return@ensureArgumentsOnlyOne false
+            scriptRuntime.app.isInstalled(packageName)
+        }
+
+        @JvmStatic
+        @RhinoRuntimeFunctionInterface
+        fun isDualInstalled(scriptRuntime: ScriptRuntime, args: Array<out Any?>): Boolean = ensureArgumentsOnlyOne(args) { o ->
+            val packageName = getPackageName(scriptRuntime, arrayOf(o)) ?: return@ensureArgumentsOnlyOne false
+            isDualInstalledInternal(scriptRuntime, packageName)
+        }
+
+        private fun isDualInstalledInternal(scriptRuntime: ScriptRuntime, packageName: String): Boolean {
+            val command = "cmd package list packages %USER_ID% $packageName"
+            return runCatching {
+                execCommandForDualUser(scriptRuntime, command)?.let { result ->
+                    result.code == 0 && result.result.contains("package:$packageName")
+                } ?: false
+            }.getOrElse { false }
         }
 
         private fun parseClassName(o: NativeObject): String {
@@ -848,23 +906,23 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
         }
 
         private fun startActivityWithGlobalContext(o: Intent) {
-            globalContext.startActivity(o.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+            o.startSafely(globalContext)
         }
 
         private fun startActivityForDualUser(scriptRuntime: ScriptRuntime, o: Any?) {
             val intent = intentRhinoWithRuntime(scriptRuntime, o).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             val command = "am start ${intentToShellRhino(intent)}"
             when (o) {
-                is NativeObject -> {
-                    val withRoot = o.inquire("root", ::coerceBoolean, true)
-                    val withShizuku = o.inquire("shizuku", ::coerceBoolean, true)
-                    execCommandForDualUser(scriptRuntime, command, withRoot, withShizuku)
-                }
+                is NativeObject -> execCommandForDualUser(scriptRuntime, command, o)
                 else -> execCommandForDualUser(scriptRuntime, command)
             }
         }
 
-        private fun execCommandForDualUser(scriptRuntime: ScriptRuntime, command: String, withRoot: Boolean = true, withShizuku: Boolean = true) {
+        private fun execCommandForDualUser(
+            scriptRuntime: ScriptRuntime,
+            command: String,
+            options: NativeObject? = null,
+        ): AbstractShell.Result? {
             val userManager = globalContext.getSystemService(Class.forName("android.os.UserManager"))
 
             val getUserProfilesMethod = userManager.javaClass.getDeclaredMethod("getUserProfiles")
@@ -876,19 +934,46 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
             val userHandleClass = Class.forName("android.os.UserHandle")
             val getIdentifierMethod = userHandleClass.getDeclaredMethod("getIdentifier")
-            val processUserIdentifier = getIdentifierMethod.invoke(processUserHandle) as Int
+            val currentUserId = getIdentifierMethod.invoke(processUserHandle) as Int
 
+            var lastResult: AbstractShell.Result? = null
+
+            @Suppress("LocalVariableName")
             for (userHandle in userProfiles) {
-                val currentUserIdentifier = getIdentifierMethod.invoke(userHandle) as Int
-                if (currentUserIdentifier != processUserIdentifier) {
-                    val niceCommand = "$command --user $currentUserIdentifier"
-                    when {
-                        withRoot && RootUtils.isRootAvailable() -> Shell.execCommand(scriptRuntime, arrayOf(niceCommand, /* withRoot = */ true))
-                        withShizuku && WrappedShizuku.isOperational() -> WrappedShizuku.execCommand(niceCommand)
-                        else -> Shell.execCommand(scriptRuntime, arrayOf(niceCommand, /* withRoot = */ false))
-                    }.throwIfError()
+                val uid = getIdentifierMethod.invoke(userHandle) as Int
+                if (uid == currentUserId) continue
+
+                val cmd = when {
+                    command.contains("%USER_ID%") -> command.replace("%USER_ID%", "--user $uid")
+                    Regex("""\s--user\s+\d+""").containsMatchIn(command) -> command
+                    else -> "$command --user $uid"
+                }
+
+                val shizuku = cmd.toShizukuShellAction()
+                val root = cmd.toRootShellAction(scriptRuntime)
+                val fallback = cmd.toFallbackShellAction(scriptRuntime)
+
+                val SRF = listOf(shizuku, root, fallback)
+                val RSF = listOf(root, shizuku, fallback)
+
+                val actions = when (options) {
+                    is NativeObject -> {
+                        val preferShizuku = options.prop("shizuku").takeUnless { it.isJsNullish() }?.let { coerceBoolean(it) }
+                        val preferRoot = options.prop("root").takeUnless { it.isJsNullish() }?.let { coerceBoolean(it) }
+                        when (preferShizuku) {
+                            null -> if (preferRoot == true) RSF else SRF
+                            true -> SRF
+                            else -> if (preferRoot == false) SRF else RSF
+                        }
+                    }
+                    else -> SRF
+                }
+
+                if (actions.first { it.condition() }.execute().also { lastResult = it }.code == 0) {
+                    break
                 }
             }
+            return lastResult?.apply { throwIfError() }
         }
 
         private fun getAppByAliasRhino(o: Any?): PresetApp? {
@@ -908,46 +993,65 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
 
         private fun launchDualSettingsInternal(scriptRuntime: ScriptRuntime, packageName: String) {
             startActivityForDualUser(scriptRuntime, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:$packageName")
+                data = "package:$packageName".toUri()
             })
         }
 
         private fun uninstallDualInternal(scriptRuntime: ScriptRuntime, packageName: String) {
             startActivityForDualUser(scriptRuntime, Intent(Intent.ACTION_DELETE).apply {
-                data = Uri.parse("package:$packageName")
+                data = "package:$packageName".toUri()
             })
         }
 
-        private fun checkRootProperty(o: NativeObject) = o.inquire("root", ::coerceBoolean, false)
+        private fun checkDualProperty(o: NativeObject) = o.inquire("dual", ::coerceBoolean, false)
 
         private fun checkShizukuProperty(o: NativeObject) = o.inquire("shizuku", ::coerceBoolean, false) && WrappedShizuku.isOperational()
 
-        private fun checkDualProperty(o: NativeObject) = o.inquire("dual", ::coerceBoolean, false)
+        private fun checkRootProperty(o: NativeObject) = o.inquire("root", ::coerceBoolean, false) && RootUtils.isRootAvailable()
 
         private fun Intent.configure(scriptRuntime: ScriptRuntime, o: NativeObject): Intent {
             val intent = this
 
-            if (!o.prop("url").isJsNullish()) {
-                o.put("data", o, parseIntentUrl(scriptRuntime, o))
+            val urlRaw = o.prop("url")
+            val packageRaw = o.prop("package")
+            var packageNameRaw = o.prop("packageName")
+            val classNameRaw = o.prop("className")
+            val extrasRaw = o.prop("extras")
+            val categoryRaw = o.prop("category")
+            val actionRaw = o.prop("action")
+            val flagsRaw = o.prop("flags")
+            val typeRaw = o.prop("type")
+            val dataRaw = o.prop("data")
+
+            if (!urlRaw.isJsNullish()) {
+                o.defineProp("data", parseIntentUrl(scriptRuntime, o))
             }
 
-            if (!o.prop("package").isJsNullish()) {
-                if (o.prop("packageName").isJsNullish()) {
-                    o.put("packageName", o, o.prop("package"))
-                }
-            } else {
-                if (!o.prop("packageName").isJsNullish()) {
-                    o.put("package", o, o.prop("packageName"))
+            if (!packageRaw.isJsNullish()) {
+                if (packageNameRaw.isJsNullish()) {
+                    o.defineProp("packageName", packageRaw).also {
+                        packageNameRaw = packageRaw
+                    }
                 }
             }
+            o.deleteProp("package")
 
-            if (!o.prop("packageName").isJsNullish()) {
-                val k = Context.toString(o.prop("packageName"))
-                if (k in presetPackageNames) {
-                    o.defineProp("packageName", presetPackageNames[k])
+            if (!packageNameRaw.isJsNullish()) {
+                val packageName = when (val raw = packageNameRaw) {
+                    is PresetApp -> raw.packageName
+                    else -> when (val packageNameStr = coerceString(raw)) {
+                        in presetPackageNames -> presetPackageNames[packageNameStr]!!
+                        else -> packageNameStr
+                    }
                 }
-                if (!o.prop("className").isJsNullish()) {
-                    intent.setClassName(coerceString(o.prop("packageName")), parseClassName(o))
+                if (packageName != packageNameRaw) {
+                    o.defineProp("packageName", packageName).also {
+                        @Suppress("AssignedValueIsNeverRead")
+                        packageNameRaw = packageName
+                    }
+                }
+                if (!classNameRaw.isJsNullish()) {
+                    intent.setClassName(packageName, parseClassName(o))
                 } else {
                     // @Hint by SuperMonster003 on Jun 23, 2020.
                     //  ! the Intent can only match the components
@@ -958,48 +1062,59 @@ class App(scriptRuntime: ScriptRuntime) : Augmentable(scriptRuntime) {
                     //  ! Intent 只能匹配通过 setPackage() 设置的给定应用包中的组件.
                     //  ! 否则, 如果有多个应用可以处理该 Intent,
                     //  ! 系统会向用户展示一个对话框, 让用户选择要使用哪个应用.
-                    intent.setPackage(coerceString(o.prop("packageName")))
+                    intent.setPackage(packageName)
                 }
             }
 
-            if (o.prop("extras") is NativeObject) {
-                (o.prop("extras") as NativeObject).entries.forEach { entry ->
+            if (extrasRaw is NativeObject) {
+                extrasRaw.entries.forEach { entry ->
                     val (key, value) = entry
                     RhinoUtils.putExtraForIntent(intent, key, value)
                 }
             }
 
-            if (!o.prop("category").isJsNullish()) {
-                if (o.prop("category") is Iterable<*>) {
-                    (o.prop("category") as Iterable<*>).forEach { cat ->
+            if (!categoryRaw.isJsNullish()) {
+                when (categoryRaw) {
+                    is Iterable<*> -> categoryRaw.forEach { cat ->
                         intent.addCategory(Context.toString(cat))
                     }
-                } else {
-                    intent.addCategory(Context.toString(o.prop("category")))
+                    else -> intent.addCategory(Context.toString(categoryRaw))
                 }
             }
 
-            if (!o.prop("action").isJsNullish()) {
-                intent.setAction(parseIntentAction(o.prop("action")))
+            if (!actionRaw.isJsNullish()) {
+                intent.setAction(parseIntentAction(actionRaw))
             }
 
-            if (!o.prop("flags").isJsNullish()) {
-                intent.setFlags(parseIntentFlags(o.prop("flags")))
+            if (!flagsRaw.isJsNullish()) {
+                intent.setFlags(parseIntentFlags(flagsRaw))
             }
 
-            if (!o.prop("type").isJsNullish()) {
-                if (!o.prop("data").isJsNullish()) {
-                    intent.setDataAndType(parseUriRhinoWithRuntime(scriptRuntime, o.prop("data")), Context.toString(o.prop("type")))
+            if (!typeRaw.isJsNullish()) {
+                if (!dataRaw.isJsNullish()) {
+                    intent.setDataAndType(parseUriRhinoWithRuntime(scriptRuntime, dataRaw), Context.toString(typeRaw))
                 } else {
-                    intent.setType(Context.toString(o.prop("type")))
+                    intent.setType(Context.toString(typeRaw))
                 }
             } else {
-                if (!o.prop("data").isJsNullish()) {
-                    intent.setData(Uri.parse(Context.toString(o.prop("data"))))
+                if (!dataRaw.isJsNullish()) {
+                    intent.setData(Context.toString(dataRaw).toUri())
                 }
             }
 
             return intent
+        }
+
+        private data class ShellAction(val cmd: String, val condition: () -> Boolean, private val action: (cmd: String) -> AbstractShell.Result) {
+
+            fun execute() = action(cmd)
+
+            companion object {
+                fun String.toShizukuShellAction() = ShellAction(this, { WrappedShizuku.isOperational() }, { WrappedShizuku.execCommand(it) })
+                fun String.toRootShellAction(scriptRuntime: ScriptRuntime) = ShellAction(this, { RootUtils.isRootAvailable() }, { Shell.execCommand(scriptRuntime, arrayOf<Any>(it, /* withRoot = */ true)) })
+                fun String.toFallbackShellAction(scriptRuntime: ScriptRuntime) = ShellAction(this, { true }, { Shell.execCommand(scriptRuntime, arrayOf<Any>(it, /* withRoot = */ false)) })
+            }
+
         }
 
     }

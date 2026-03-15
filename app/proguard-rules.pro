@@ -35,7 +35,7 @@
 # <init> 匹配任何构造函数, <fields> 匹配任何域, <methods> 匹配任何方法, * 匹配任何方法和域
 # 方法和域通配符 ? 任意匹配方法名中的单个字符, * 匹配方法命中的任意部分
 # 数据类型通配符 % 匹配任何原生类型, ? 任意匹配单个字符, * 匹配类名的任何部分除了包名分隔符
-# 数据类型通配符 ** 匹配所有类名的所有部分, 包括报名分隔符，*** 匹配任何类型，... 匹配任意参数个数
+# 数据类型通配符 ** 匹配所有类名的所有部分, 包括报名分隔符, *** 匹配任何类型, ... 匹配任意参数个数
 # ======================================================================================== #
 
 -dontwarn org.mozilla.javascript.**
@@ -53,7 +53,17 @@
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.autojs.autojs.core.automator.** { *; }
 -keep class org.autojs.autojs.** { *; }
+
+-keep class com.stardust.automator.** { *; }
+-keep class com.stardust.autojs.** { *; }
+-dontwarn com.stardust.**
+
 -keepattributes *Annotation*,SourceFile,LineNumberTable
+
+-keepclassmembers class ** {
+    @org.autojs.autojs.annotation.ScriptInterface <methods>;
+    @com.stardust.autojs.annotation.ScriptInterface <methods>;
+}
 
 # Event bus
 
@@ -64,10 +74,6 @@
 }
 
 -keep enum org.greenrobot.eventbus.ThreadMode { *; }
-
--keepclassmembers class ** {
-    @org.autojs.autojs.annotation.ScriptInterface <methods>;
-}
 
 # gson
 
@@ -113,12 +119,6 @@
     java.lang.Object readResolve();
 }
 
--keepattributes EnclosingMethod,Signature
-
-# Required to preserve the Flurry SDK
-
--keep class com.flurry.** { *; }
--dontwarn com.flurry.**
 -keepattributes *Annotation*,EnclosingMethod,Signature
 
 -keepclasseswithmembers class * {
@@ -145,11 +145,6 @@
 -keepnames class * implements android.os.Parcelable {
     public static final ** CREATOR;
 }
-
-# Bugly
-
--dontwarn com.tencent.bugly.**
--keep public class com.tencent.bugly.**{*;}
 
 # Toaster
 

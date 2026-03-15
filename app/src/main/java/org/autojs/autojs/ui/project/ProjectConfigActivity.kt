@@ -22,13 +22,16 @@ import org.autojs.autojs.model.explorer.ExplorerDirPage
 import org.autojs.autojs.model.explorer.ExplorerFileItem
 import org.autojs.autojs.model.explorer.Explorers
 import org.autojs.autojs.model.project.ProjectTemplate
-import org.autojs.autojs.pio.PFiles.ensureDir
-import org.autojs.autojs.pio.PFiles.write
+import org.autojs.autojs.pio.PFiles
 import org.autojs.autojs.project.ProjectConfig
+import org.autojs.autojs.theme.ThemeColorHelper
 import org.autojs.autojs.ui.BaseActivity
+import org.autojs.autojs.ui.error.ErrorDialogActivity
 import org.autojs.autojs.ui.shortcut.AppsIconSelectActivity
 import org.autojs.autojs.ui.widget.SimpleTextWatcher
-import org.autojs.autojs.util.ViewUtils.showToast
+import org.autojs.autojs.util.ViewUtils
+import org.autojs.autojs.util.ViewUtils.excludeFloatingActionButtonFromBottomNavigationBar
+import org.autojs.autojs.util.ViewUtils.excludePaddingClippableViewFromBottomNavigationBar
 import org.autojs.autojs6.R
 import org.autojs.autojs6.databinding.ActivityProjectConfigBinding
 import java.io.File
@@ -81,11 +84,20 @@ class ProjectConfigActivity : BaseActivity() {
         mVersionCode = binding.versionCode
         mMainFileName = binding.mainFileName
 
+        binding.defaultStableMode.apply {
+            ThemeColorHelper.setThemeColorPrimary(this, true)
+        }
+
         mIcon = binding.appIcon.apply {
             setOnClickListener { selectIcon() }
         }
 
-        binding.fab.setOnClickListener { commit() }
+        binding.fab.apply {
+            setOnClickListener { commit() }
+            excludeFloatingActionButtonFromBottomNavigationBar()
+        }
+
+        binding.scrollView.excludePaddingClippableViewFromBottomNavigationBar()
 
         mNewProject = intent.getBooleanExtra(EXTRA_NEW_PROJECT, false)
 
@@ -110,7 +122,8 @@ class ProjectConfigActivity : BaseActivity() {
             if (mProjectConfig == null) {
                 MaterialDialog.Builder(this)
                     .title(R.string.text_invalid_project)
-                    .positiveText(R.string.text_ok)
+                    .positiveText(R.string.dialog_button_dismiss)
+                    .positiveColorRes(R.color.dialog_button_failure)
                     .dismissListener { finish() }
                     .show()
             }
@@ -122,12 +135,12 @@ class ProjectConfigActivity : BaseActivity() {
             } else {
                 mAppName.setText(config.name)
                 setToolbarAsBack(config.name)
-                mVersionCode.setText(config.versionCode.toString())
+                mVersionCode.setText(config.versionCode.coerceAtLeast(0).toString())
                 mPackageName.setText(config.packageName)
                 mVersionName.setText(config.versionName)
-                mMainFileName.setText(config.mainScriptFile)
+                mMainFileName.setText(config.mainScriptFileName)
                 mProjectLocationWrapper.visibility = View.GONE
-                config.icon?.let { icon ->
+                config.iconPath?.let { icon ->
                     File(mDirectory, icon).takeIf { it.exists() }?.let { iconFile ->
                         Glide.with(this)
                             .load(iconFile)
@@ -143,12 +156,18 @@ class ProjectConfigActivity : BaseActivity() {
         if (!checkInputs()) {
             return
         }
-        syncProjectConfig()
+        try {
+            syncProjectConfig()
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            ViewUtils.showToast(this, e.message, true)
+            return
+        }
         if (mIconBitmap != null) {
             saveIcon(mIconBitmap!!)
                 .subscribe({ saveProjectConfig() }) { e: Throwable ->
                     e.printStackTrace()
-                    showToast(this, e.message, true)
+                    ViewUtils.showToast(this, e.message, true)
                 }
         } else {
             saveProjectConfig()
@@ -165,13 +184,13 @@ class ProjectConfigActivity : BaseActivity() {
                     finish()
                 }) { e: Throwable ->
                     e.printStackTrace()
-                    showToast(this, e.message, true)
+                    ErrorDialogActivity.showErrorDialog(this, R.string.error_failed_to_save_project_config, e.message)
                 }
         } else {
             Observable.fromCallable {
-                write(
+                PFiles.write(
                     ProjectConfig.configFileOfDir(mDirectory!!.path),
-                    mProjectConfig!!.toJson()
+                    mProjectConfig!!.toJson(true)
                 )
                 Void.TYPE
             }
@@ -183,7 +202,7 @@ class ProjectConfigActivity : BaseActivity() {
                     finish()
                 }) { e: Throwable ->
                     e.printStackTrace()
-                    showToast(this, e.message, true)
+                    ErrorDialogActivity.showErrorDialog(this, R.string.error_failed_to_save_project_config, e.message)
                 }
         }
     }
@@ -195,9 +214,17 @@ class ProjectConfigActivity : BaseActivity() {
     private fun syncProjectConfig() {
         mProjectConfig!!.let {
             it.name = mAppName.text.toString()
-            it.versionCode = mVersionCode.text.toString().toInt()
+            it.versionCode = mVersionCode.text.toString().toDouble().let { vc ->
+                require (vc in Int.MIN_VALUE.toDouble() .. Int.MAX_VALUE.toDouble()) {
+                    "\"${getString(R.string.text_version_code)}\" $vc is out of range of Int type"
+                }
+                require (vc % 1 == 0.0) {
+                    "\"${getString(R.string.text_version_code)}\" should be an integer instead of $vc"
+                }
+                vc.toInt()
+            }
             it.versionName = mVersionName.text.toString()
-            it.mainScriptFile = mMainFileName.text.toString()
+            it.mainScriptFileName = mMainFileName.text.toString()
             it.packageName = mPackageName.text.toString()
         }
         if (mNewProject) {
@@ -259,12 +286,12 @@ class ProjectConfigActivity : BaseActivity() {
     private fun saveIcon(b: Bitmap): Observable<String> {
         return Observable.just(b)
             .map { bitmap: Bitmap ->
-                var iconPath = mProjectConfig!!.icon
+                var iconPath = mProjectConfig!!.iconPath
                 if (iconPath == null) {
                     iconPath = "res/logo.png"
                 }
                 val iconFile = File(mDirectory, iconPath)
-                ensureDir(iconFile.path)
+                PFiles.ensureDir(iconFile.path)
                 val fos = FileOutputStream(iconFile)
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 fos.close()
@@ -272,7 +299,7 @@ class ProjectConfigActivity : BaseActivity() {
             }
             .subscribeOn(Schedulers.io())
             .observeOn(AndroidSchedulers.mainThread())
-            .doOnNext { iconPath: String? -> mProjectConfig!!.icon = iconPath }
+            .doOnNext { iconPath: String? -> mProjectConfig!!.iconPath = iconPath }
     }
 
     override fun onDestroy() {

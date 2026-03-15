@@ -3,14 +3,28 @@ package org.autojs.autojs.execution
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+import android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+import android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isNotEmpty
+import org.autojs.autojs.AbstractAutoJs.Companion.isInrt
 import org.autojs.autojs.annotation.ScriptInterface
+import org.autojs.autojs.app.OnActivityResultDelegate
 import org.autojs.autojs.core.eventloop.EventEmitter
 import org.autojs.autojs.core.eventloop.SimpleEvent
 import org.autojs.autojs.engine.JavaScriptEngine
@@ -23,20 +37,52 @@ import org.autojs.autojs.execution.ScriptExecution.AbstractScriptExecution
 import org.autojs.autojs.inrt.autojs.LoopBasedJavaScriptEngineWithDecryption
 import org.autojs.autojs.runtime.ScriptRuntime
 import org.autojs.autojs.script.ScriptSource
-import org.autojs.autojs6.BuildConfig
+import org.autojs.autojs.util.IntentUtils.startSafely
+import org.autojs.autojs.util.ViewUtils
+import org.autojs.autojs6.R
 import org.mozilla.javascript.ContinuationPending
 
 /**
  * Created by Stardust on Feb 5, 2017.
- * Modified by SuperMonster003 as of Nov 15, 2023.
+ * Modified by SuperMonster003 as of Jan 20, 2026.
  */
-class ScriptExecuteActivity : AppCompatActivity() {
-    private var mResult: Any? = null
-    private lateinit var mScriptEngine: ScriptEngine<*>
+class ScriptExecuteActivity : AppCompatActivity(), OnActivityResultDelegate.DelegateHost {
+
+    private val mOnBackPressedCallback = object : OnBackPressedCallback(true) {
+
+        // override fun onBackPressed() {
+        //     val event = SimpleEvent()
+        //     emit("back_pressed", event)
+        //     if (!event.consumed) {
+        //         @Suppress("DEPRECATION", "KotlinRedundantDiagnosticSuppress")
+        //         super.onBackPressed()
+        //     }
+        // }
+
+        override fun handleOnBackPressed() {
+            val event = SimpleEvent()
+            emit("back_pressed", event)
+            if (event.consumed) return
+
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+        }
+    }
+
+    private var mRuntime: ScriptRuntime? = null
     private var mExecutionListener: ScriptExecutionListener? = null
     private var mScriptSource: ScriptSource? = null
+    private var mResult: Any? = null
+
+    private val mMediator = OnActivityResultDelegate.Mediator()
+
+    private lateinit var mScriptEngine: ScriptEngine<*>
     private lateinit var mScriptExecution: ActivityScriptExecution
-    private var mRuntime: ScriptRuntime? = null
+
+    @ScriptInterface
+    lateinit var eventEmitter: EventEmitter
+        private set
 
     @ScriptInterface
     val emitter: EventEmitter?
@@ -45,16 +91,41 @@ class ScriptExecuteActivity : AppCompatActivity() {
             else -> null
         }
 
-    @ScriptInterface
-    lateinit var eventEmitter: EventEmitter
-        private set
-
     // FIXME by Stardust on Mar 16, 2018.
     //  ! 如果 Activity 被回收则得不到改进.
     //  ! en-US (translated by SuperMonster003 on Jul 29, 2024):
     //  ! No improvements would be obtained if Activity was destroyed.
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val windowBackground: Drawable = window.decorView.background
+            ?: getColor(R.color.md_gray_50).toDrawable().also { window.setBackgroundDrawable(it) }
+
+        if (windowBackground is ColorDrawable) windowBackground.color.let { backgroundColor ->
+            val isLightColor = ViewUtils.isLuminanceDark(backgroundColor)
+            ViewUtils.setStatusBarBackgroundColor(this, backgroundColor)
+            ViewUtils.setStatusBarIconLight(this, isLightColor)
+            ViewUtils.setNavigationBarBackgroundColor(this, backgroundColor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ViewUtils.setNavigationBarIconLight(this, isLightColor)
+            }
+        }
+
+        ViewUtils.addWindowFlags(this, WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+
+        @Suppress("DEPRECATION")
+        ViewUtils.appendSystemUiVisibility(this, SYSTEM_UI_FLAG_LAYOUT_STABLE or SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { v, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(0, sysBars.top, 0, sysBars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            ViewUtils.setNavigationBarBackgroundColor(this, getColor(R.color.black_alpha_44))
+        }
+
+        onBackPressedDispatcher.addCallback(this, mOnBackPressedCallback)
+
         val executionId = intent.getIntExtra(EXTRA_EXECUTION_ID, ScriptExecution.NO_ID)
         if (executionId == ScriptExecution.NO_ID) {
             super.finish()
@@ -114,10 +185,10 @@ class ScriptExecuteActivity : AppCompatActivity() {
         mScriptEngine.setTag(ScriptEngine.TAG_SOURCE, mScriptSource)
         mExecutionListener!!.onStart(mScriptExecution)
 
-        if (BuildConfig.isInrt) {
-            (mScriptEngine as LoopBasedJavaScriptEngineWithDecryption).execute(mScriptSource, executeCallback)
-        } else {
+        if (!isInrt) {
             (mScriptEngine as LoopBasedJavaScriptEngine).execute(mScriptSource, executeCallback)
+        } else {
+            (mScriptEngine as LoopBasedJavaScriptEngineWithDecryption).execute(mScriptSource, executeCallback)
         }
     }
 
@@ -151,16 +222,6 @@ class ScriptExecuteActivity : AppCompatActivity() {
         emit("save_instance_state", outState)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        val event = SimpleEvent()
-        emit("back_pressed", event)
-        if (!event.consumed) {
-            @Suppress("DEPRECATION", "KotlinRedundantDiagnosticSuppress")
-            super.onBackPressed()
-        }
-    }
-
     override fun onPause() {
         emit("pause")
         super.onPause()
@@ -192,11 +253,12 @@ class ScriptExecuteActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         emit("activity_result", requestCode, resultCode, data)
+        mMediator.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         emit("create_options_menu", menu)
-        return menu.size() > 0
+        return menu.isNotEmpty()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -213,6 +275,10 @@ class ScriptExecuteActivity : AppCompatActivity() {
         } catch (e: Exception) {
             mRuntime?.exit(e)
         }
+    }
+
+    override fun getOnActivityResultDelegateMediator(): OnActivityResultDelegate.Mediator {
+        return mMediator
     }
 
     class ActivityScriptExecution internal constructor(
@@ -239,11 +305,10 @@ class ScriptExecuteActivity : AppCompatActivity() {
         @JvmStatic
         fun execute(context: Context, manager: ScriptEngineManager, task: ScriptExecutionTask): ActivityScriptExecution {
             val execution = ActivityScriptExecution(manager, task)
-            val i = Intent(context, ScriptExecuteActivity::class.java)
+            Intent(context, ScriptExecuteActivity::class.java)
                 .putExtra(EXTRA_EXECUTION_ID, execution.id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .addFlags(task.config.intentFlags)
-            context.startActivity(i)
+                .startSafely(context)
             return execution
         }
     }

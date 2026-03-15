@@ -25,8 +25,8 @@ public class ProjectTemplate {
     public Observable<File> newProject() {
         return Observable.fromCallable(() -> {
             mProjectDir.mkdirs();
-            PFiles.write(ProjectConfig.configFileOfDir(mProjectDir.getPath()), mProjectConfig.toJson());
-            new File(mProjectDir, mProjectConfig.getMainScriptFile()).createNewFile();
+            PFiles.write(ProjectConfig.configFileOfDir(mProjectDir.getPath()), mProjectConfig.toJson(true));
+            new File(mProjectDir, mProjectConfig.getMainScriptFileName()).createNewFile();
             return mProjectDir;
         })
                 .subscribeOn(Schedulers.io())

@@ -6,15 +6,15 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
-import android.view.View
 import org.autojs.autojs.AutoJs.Companion.instance
 import org.autojs.autojs.core.console.GlobalConsole
 import org.autojs.autojs.runtime.api.Mime
 import org.autojs.autojs.ui.BaseActivity
+import org.autojs.autojs.util.IntentUtils.startSafelyWithOptions
+import org.autojs.autojs.util.ViewUtils.excludeFloatingActionButtonFromBottomNavigationBar
 import org.autojs.autojs.util.ViewUtils.showToast
 import org.autojs.autojs6.R
 import org.autojs.autojs6.databinding.ActivityLogBinding
-import org.autojs.autojs6.databinding.ConsoleViewBinding
 
 class LogActivity : BaseActivity() {
 
@@ -24,21 +24,20 @@ class LogActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
 
         val activityLogBinding = ActivityLogBinding.inflate(layoutInflater)
-        setContentView(activityLogBinding.root)
 
+        setContentView(activityLogBinding.root)
         setToolbarAsBack(R.string.text_log)
 
-        val mConsoleView = activityLogBinding.console
+        activityLogBinding.console.apply {
+            setConsole(instance.globalConsole.also { mConsoleImpl = it })
+            setLogActivity(this@LogActivity)
+            setPinchToZoomEnabled(true)
+        }
 
-        mConsoleImpl = instance.globalConsole
-        mConsoleView.setConsole(mConsoleImpl)
-        mConsoleView.setLogActivity(this)
-        mConsoleView.setPinchToZoomEnabled(true)
-
-        val consoleViewBinding = ConsoleViewBinding.inflate(layoutInflater)
-        consoleViewBinding.inputContainer.visibility = View.GONE
-
-        activityLogBinding.fab.setOnClickListener { mConsoleImpl.clear() }
+        activityLogBinding.fab.apply {
+            setOnClickListener { mConsoleImpl.clear() }
+            excludeFloatingActionButtonFromBottomNavigationBar()
+        }
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -71,7 +70,7 @@ class LogActivity : BaseActivity() {
             }
             R.id.action_settings -> {
                 // TODO by SuperMonster003 on Jul 3, 2023.
-                showToast(this, R.string.text_under_development_title)
+                showToast(this, R.string.text_under_development)
             }
         }
         return true
@@ -99,9 +98,9 @@ class LogActivity : BaseActivity() {
 
         @JvmStatic
         fun launch(context: Context) {
-            val intent = Intent(context, LogActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            val intent = Intent(context, LogActivity::class.java)
             val options = ActivityOptions.makeCustomAnimation(context, R.anim.no_anim_fade_in, R.anim.no_anim_fade_out)
-            context.startActivity(intent, options.toBundle())
+            intent.startSafelyWithOptions(context, options.toBundle())
         }
 
     }

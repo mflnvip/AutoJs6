@@ -2,9 +2,9 @@ package org.autojs.autojs.ui.main.scripts
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.DialogInterface
 import android.view.LayoutInflater
 import android.view.View.MeasureSpec.UNSPECIFIED
-import android.view.ViewGroup
 import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.isVisible
@@ -12,14 +12,18 @@ import com.afollestad.materialdialogs.DialogAction
 import com.afollestad.materialdialogs.MaterialDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.autojs.autojs.util.DialogUtils.showAdaptive
+import org.autojs.autojs.util.DialogUtils.makeTextCopyable
+import org.autojs.autojs.util.DialogUtils.setCopyableText
 import org.autojs.autojs.model.explorer.ExplorerItem
 import org.autojs.autojs.util.ViewUtils
 import org.autojs.autojs6.R
-import org.autojs.autojs6.databinding.MediaFileInfoDialogListItemBinding
+import org.autojs.autojs6.databinding.MediaFileInfoDialogItemsBinding
 import org.mediainfo.android.MediaInfo
 import org.mediainfo.android.MediaInfo.StreamKind.AUDIO
 import org.mediainfo.android.MediaInfo.StreamKind.GENERAL
@@ -30,14 +34,31 @@ object MediaInfoDialogManager {
     private const val MEDIA_INFO_ERROR_OPENING_FILE = "Error opening file..."
 
     @JvmStatic
+    @JvmOverloads
     @SuppressLint("SetTextI18n")
-    fun showMediaInfoDialog(context: Context, explorerItem: ExplorerItem) {
-        val binding = MediaFileInfoDialogListItemBinding.inflate(LayoutInflater.from(context))
-        val root = binding.root as ViewGroup
+    fun showMediaInfoDialog(
+        context: Context,
+        explorerItem: ExplorerItem,
+        builderApplier: (MaterialDialog.Builder.() -> Unit)? = null,
+    ) = showMediaInfoDialog(context, explorerItem, builderApplier, null)
+
+    @JvmStatic
+    @SuppressLint("SetTextI18n")
+    fun showMediaInfoDialog(
+        context: Context,
+        explorerItem: ExplorerItem,
+        builderApplier: (MaterialDialog.Builder.() -> Unit)?,
+        onDismissListener: DialogInterface.OnDismissListener?,
+    ) {
+        val binding = MediaFileInfoDialogItemsBinding.inflate(LayoutInflater.from(context))
+
+        // Create an independent Scope for the Dialog, bind its lifecycle with the Dialog.
+        // zh-CN: 针对 Dialog 独立创建一个 Scope, 生命周期与 Dialog 绑定.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         val dialog = MaterialDialog.Builder(context)
             .title(explorerItem.name)
-            .customView(root, false)
+            .customView(binding.root, false)
             .autoDismiss(false)
             .iconRes(R.drawable.transparent)
             .limitIconToDefaultSize()
@@ -47,62 +68,51 @@ object MediaInfoDialogManager {
             .onNegative { materialDialog, _ -> materialDialog.dismiss() }
             .neutralText(R.string.ellipsis_six)
             .neutralColorRes(R.color.dialog_button_unavailable)
-            .show()
+            .also { builder -> builderApplier?.invoke(builder) }
+            .build()
+            .apply {
+                makeTextCopyable { titleView }
+                setOnDismissListener {
+                    scope.cancel()
+                    onDismissListener?.onDismiss(this)
+                }
+            }
+            .showAdaptive()
 
-        CoroutineScope(Dispatchers.Main).launch {
+        scope.launch {
             val mediaInfo = MediaInfo()
             val filePath = explorerItem.path
 
-            val deferredVideoFormat = async(Dispatchers.IO) { mediaInfo(filePath, VIDEO, "Format") }
-            val deferredAudioFormat = async(Dispatchers.IO) { mediaInfo(filePath, AUDIO, "Format") }
-            val deferredContainerFormat = async(Dispatchers.IO) { mediaInfo(filePath, GENERAL, "Format") }
-            val deferredMediaInfoTrimmed = async(Dispatchers.IO) { mediaInfo.getMediaInfoTrimmed(explorerItem.path) }
+            val videoFormatDeferred = async(Dispatchers.IO) { mediaInfo(filePath, VIDEO, "Format") }
+            val audioFormatDeferred = async(Dispatchers.IO) { mediaInfo(filePath, AUDIO, "Format") }
+            val containerFormatDeferred = async(Dispatchers.IO) { mediaInfo(filePath, GENERAL, "Format") }
+            val mediaInfoTrimmedDeferred = async(Dispatchers.IO) { mediaInfo.getMediaInfoTrimmed(explorerItem.path) }
 
             launch(Dispatchers.IO) {
-                mediaInfo(filePath, GENERAL, "FileSize/String").let {
-                    binding.fileSizeValue.bindWith(it)
+                mediaInfo(filePath, GENERAL, "FileSize/String").let { binding.fileSizeValue.bindWith(dialog, it) }
+                mediaInfo(filePath, GENERAL, "Duration/String").let { binding.durationValue.bindWith(dialog, it) }
+                mediaInfo(filePath, AUDIO, "BitRate/String").let { binding.bitRateForAudioValue.bindWith(dialog, it) }
+                mediaInfo(filePath, VIDEO, "BitRate/String").let { binding.bitRateForVideoValue.bindWith(dialog, it) }
+                mediaInfo(filePath, GENERAL, "Track").let { binding.trackNameValue.bindWith(dialog, it) }
+                mediaInfo(filePath, GENERAL, "Performer").let { binding.performerValue.bindWith(dialog, it) }
+                mediaInfo(filePath, GENERAL, "Album").let { binding.albumValue.bindWith(dialog, it) }
+                run {
+                    val width = mediaInfo(filePath, VIDEO, "Width")
+                    val height = mediaInfo(filePath, VIDEO, "Height")
+                    binding.resolutionValue.bindWith(dialog, if (width.isNotEmpty() && height.isNotEmpty()) "$width × $height" else "")
                 }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, GENERAL, "Duration/String").let { binding.durationValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, GENERAL, "Album").let { binding.albumValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, GENERAL, "Track").let { binding.trackNameValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, GENERAL, "Performer").let { binding.performerValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, AUDIO, "BitRate/String").let { binding.bitRateForAudioValue.bindWith(it) }
-            }
-
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, VIDEO, "BitRate/String").let { binding.bitRateForVideoValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, VIDEO, "DisplayAspectRatio/String").let { binding.aspectRatioValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                mediaInfo(filePath, VIDEO, "FrameRate").let { binding.frameRateValue.bindWith(it) }
-            }
-            launch(Dispatchers.IO) {
-                val deferredVideoWidth = async(Dispatchers.IO) { mediaInfo(filePath, VIDEO, "Width") }
-                val deferredVideoHeight = async(Dispatchers.IO) { mediaInfo(filePath, VIDEO, "Height") }
-                val (width, height) = awaitAll(deferredVideoWidth, deferredVideoHeight)
-                binding.resolutionValue.bindWith(if (width.isNotEmpty() && height.isNotEmpty()) "$width × $height" else "")
+                mediaInfo(filePath, VIDEO, "DisplayAspectRatio/String").let { binding.aspectRatioValue.bindWith(dialog, it) }
+                mediaInfo(filePath, VIDEO, "FrameRate").let { binding.frameRateValue.bindWith(dialog, it) }
             }
 
             when {
-                deferredVideoFormat.await().isNotEmpty() -> {
+                videoFormatDeferred.await().isNotEmpty() -> {
                     setViewsAsVideoPlaceholder(binding)
                     dialog.setIcon(R.drawable.ic_movie)
                     dialog.getActionButton(DialogAction.POSITIVE)
                     setDialogPlayable(dialog, context, explorerItem)
                 }
-                deferredAudioFormat.await().isNotEmpty() -> {
+                audioFormatDeferred.await().isNotEmpty() -> {
                     setViewsAsMediaPlaceholder(binding)
                     dialog.setIcon(R.drawable.ic_voice_note)
                     setDialogPlayable(dialog, context, explorerItem)
@@ -120,13 +130,11 @@ object MediaInfoDialogManager {
                 }
             }
 
-            withContext(Dispatchers.Main) {
-                restoreEssentialViews(binding, context)
-                updateGuidelines(binding)
-                updateSplitLineVisibility(binding)
-            }
+            restoreEssentialViews(binding, context)
+            updateGuidelines(binding)
+            updateSplitLineVisibility(binding)
 
-            when (val containerFormat = deferredContainerFormat.await()) {
+            when (val containerFormat = containerFormatDeferred.await()) {
                 MEDIA_INFO_ERROR_OPENING_FILE -> {
                     dialog.setContent(MEDIA_INFO_ERROR_OPENING_FILE)
                     dialog.getActionButton(DialogAction.NEUTRAL).let {
@@ -135,13 +143,13 @@ object MediaInfoDialogManager {
                     }
                 }
                 else -> {
-                    containerFormat.let { binding.containerFormatValue.bindWith(it) }
-                    deferredAudioFormat.await().let { binding.audioFormatValue.bindWith(it) }
-                    deferredVideoFormat.await().let { binding.videoFormatValue.bindWith(it) }
+                    containerFormat.let { binding.containerFormatValue.bindWith(dialog, it) }
+                    audioFormatDeferred.await().let { binding.audioFormatValue.bindWith(dialog, it) }
+                    videoFormatDeferred.await().let { binding.videoFormatValue.bindWith(dialog, it) }
                 }
             }
 
-            updateDialogNeutralButton(dialog, context, deferredMediaInfoTrimmed.await())
+            updateDialogNeutralButton(dialog, context, mediaInfoTrimmedDeferred.await())
         }
     }
 
@@ -167,7 +175,7 @@ object MediaInfoDialogManager {
         }
     }
 
-    private fun setViewsAsVideoPlaceholder(binding: MediaFileInfoDialogListItemBinding) {
+    private fun setViewsAsVideoPlaceholder(binding: MediaFileInfoDialogItemsBinding) {
         binding.videoFormatParent.isVisible = true
         binding.bitRateForVideoParent.isVisible = true
         binding.resolutionParent.isVisible = true
@@ -175,7 +183,7 @@ object MediaInfoDialogManager {
         binding.frameRateParent.isVisible = true
     }
 
-    private fun setViewsAsMediaPlaceholder(binding: MediaFileInfoDialogListItemBinding) {
+    private fun setViewsAsMediaPlaceholder(binding: MediaFileInfoDialogItemsBinding) {
         binding.audioFormatParent.isVisible = true
         binding.bitRateForAudioParent.isVisible = true
         binding.albumParent.isVisible = true
@@ -183,17 +191,17 @@ object MediaInfoDialogManager {
         binding.performerParent.isVisible = true
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun setViewsAsMediaMenuPlaceholder(binding: MediaFileInfoDialogListItemBinding) {
+    @Suppress("UNUSED_PARAMETER", "unused")
+    private fun setViewsAsMediaMenuPlaceholder(binding: MediaFileInfoDialogItemsBinding) {
         /* Nothing to do yet. */
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun setViewsAsLeastPlaceholder(binding: MediaFileInfoDialogListItemBinding) {
+    @Suppress("UNUSED_PARAMETER", "unused")
+    private fun setViewsAsLeastPlaceholder(binding: MediaFileInfoDialogItemsBinding) {
         /* Nothing to do yet. */
     }
 
-    private fun restoreEssentialViews(binding: MediaFileInfoDialogListItemBinding, context: Context) {
+    private fun restoreEssentialViews(binding: MediaFileInfoDialogItemsBinding, context: Context) {
         binding.containerFormatLabel.text = context.getString(R.string.media_info_container_format_label)
         binding.containerFormatColon.isVisible = true
         binding.containerFormatValue.isVisible = true
@@ -214,7 +222,7 @@ object MediaInfoDialogManager {
         }
     }
 
-    private fun updateGuidelines(binding: MediaFileInfoDialogListItemBinding) {
+    private fun updateGuidelines(binding: MediaFileInfoDialogItemsBinding) {
         val filteredBindings = listOf(
             binding.containerFormatLabel to binding.containerFormatGuideline,
             binding.videoFormatLabel to binding.videoFormatGuideline,
@@ -241,7 +249,7 @@ object MediaInfoDialogManager {
         }
     }
 
-    private fun updateSplitLineVisibility(binding: MediaFileInfoDialogListItemBinding) {
+    private fun updateSplitLineVisibility(binding: MediaFileInfoDialogItemsBinding) {
         binding.splitLine.isVisible = listOf(
             binding.bitRateForVideoParent,
             binding.resolutionParent,
@@ -253,8 +261,10 @@ object MediaInfoDialogManager {
         ).any { it.isVisible }
     }
 
-    private suspend fun TextView.bindWith(text: String) {
-        withContext(Dispatchers.Main) { this@bindWith.text = text.takeUnless { text.isEmpty() } ?: context.getString(R.string.text_unknown) }
+    private suspend fun TextView.bindWith(dialog: MaterialDialog, text: String) {
+        withContext(Dispatchers.Main) {
+            dialog.setCopyableText(this@bindWith, text)
+        }
     }
 
     private operator fun MediaInfo.invoke(filePath: String, streamKind: MediaInfo.StreamKind, parameter: String): String {
